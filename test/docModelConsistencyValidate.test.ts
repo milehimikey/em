@@ -516,6 +516,20 @@ describe("GH #294 doc-names-unfed-event / doc-omits-fed-event", () => {
     expect(diags).toHaveLength(1);
   });
 
+  it("a sentence saying the view does not read an event is not a claim that it does (GH #594)", () => {
+    const row = "| status | string | from event `Tool Listed`. `Tool Returned` is not read by this view: returning does not change the listing |";
+    writeDoc("owner-tools", { pattern: "state-view", body: viewDoc([row], "the listing is unchanged. Owner Tools does not read Tool Returned") });
+    expect(diagsOf(toolshed('"Tool Listed"')).filter((d) => d.code === "doc-names-unfed-event")).toEqual([]);
+  });
+
+  it("a denial in one sentence does not hide a claim in the next (GH #594)", () => {
+    const row = "| status | string | `Tool Listed` is never read here. Set from event `Tool Returned` |";
+    writeDoc("owner-tools", { pattern: "state-view", body: viewDoc([row]) });
+    const diags = diagsOf(toolshed('"Tool Listed"')).filter((d) => d.code === "doc-names-unfed-event");
+    expect(diags).toHaveLength(1);
+    expect(diags[0].message).toContain("Tool Returned");
+  });
+
   it("is clean once the model feeds the view that event", () => {
     writeDoc("owner-tools", {
       pattern: "state-view",

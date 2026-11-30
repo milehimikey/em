@@ -467,6 +467,11 @@ function checkFields(
 // Event names are found by scanning text for the model's own event names (longest first, word-
 // bounded, case-insensitive), so a name embedded in a longer event name is not double-counted.
 
+/** GH #594: wording that says an event is not a source of the view ("is not read by this view",
+ *  "does not read", "never reads", "not a source", "not fed by"). Matched per sentence. */
+const DENIES_A_READ =
+  /\b(?:(?:is|are|was|were)\s+(?:not|never)\s+read\b|(?:is|are)n't\s+read\b|(?:does|do)\s+not\s+read\b|(?:does|do)n't\s+read\b|never\s+reads?\b|not\s+a\s+source\b|not\s+fed\s+by\b)/i;
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -588,8 +593,11 @@ function checkViewFeeds(
     }
     // event -> body line index of its first mention
     const named = new Map<string, number>();
+    // GH #594: a sentence that says the view does NOT read an event is not a claim that it does.
+    // Such a sentence is left out, one sentence at a time, so the rest of the line still counts.
     const note = (text: string, idx: number) => {
-      for (const e of mentionedEvents(text, eventNames)) if (!named.has(e)) named.set(e, idx);
+      const claims = text.split(/(?<=[.;!?])\s+/).filter((sentence) => !DENIES_A_READ.test(sentence)).join(" ");
+      for (const e of mentionedEvents(claims, eventNames)) if (!named.has(e)) named.set(e, idx);
     };
     // the view marker's own built-from prose (the marker line and its wrapped continuation) —
     // only in the State View doc that owns the view; a reaction doc's to-do-view prose also
