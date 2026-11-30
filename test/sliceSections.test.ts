@@ -114,6 +114,28 @@ describe("buildSliceRegions", () => {
     expect(regions[3].body).toEqual(["_No invariants declared in the model._"]);
   });
 
+  it("marks an optional view field, as the event table does (GH #585)", () => {
+    const { model } = compile(
+      [
+        'slice "Ask" {',
+        "  command Ask { itemId: uuid, agentName?: text }",
+        "  event Asked { itemId: uuid, agentName?: text }",
+        "}",
+        'slice "Asked Items" {',
+        '  view Asked Items from "Asked" { itemId: uuid, agentName?: text, note?: text, count?: int derived }',
+        "  ui Asked Screen",
+        "}",
+      ].join("\n"),
+    );
+    const view = buildSliceRegions(model, [1]).find((r) => r.kind === "view")!;
+    expect(view.body.slice(4)).toEqual([
+      "| itemId | uuid | from event `Asked` |",
+      "| agentName | text | from event `Asked`; optional |",
+      "| note | text | {{ }}; optional |",
+      "| count | int | Derived; optional |",
+    ]);
+  });
+
   it("never writes the `**INV-X:**` declaring label (invariants/declared-in-both)", () => {
     for (const r of regionsOf(0)) for (const line of r.body) expect(line).not.toMatch(/\*\*INV-[A-Z0-9-]+:\*\*/);
   });
