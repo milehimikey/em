@@ -254,6 +254,9 @@ function viewBody(model: NormalizedModel, el: Element, authored?: LenientScenari
       const src = sourceEvents.find((ev) => (ev.fields ?? []).some((ef) => normalizeName(ef.name) === normalizeName(f.name)));
       note = src ? `from event \`${src.name}\`` : "{{ }}";
     }
+    // GH #585: an optional field says so, as the event table does — whether a field can be
+    // absent is what the screen's implementer has to match.
+    if (f.optional === true) note += "; optional";
     out.push(`| ${cell(f.name)} | ${cell(f.type ?? "—")} | ${cell(note)} |`);
   }
   // Behaviour of a collection lives in scenarios, not the model (GH #288): one NEUTRAL stub per
