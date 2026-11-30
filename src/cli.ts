@@ -74,7 +74,7 @@ import {
 } from "./cli/engagement.js";
 import { LEDGER_STATES, engagementPath, loadEngagement, openEngagementSlices, readOpenEngagements } from "./cli/engagementFile.js";
 import { buildEngagementBriefJson, buildEngagementFoundationJson, buildEngagementPlanJson, buildEngagementStatusJson } from "./emit/engagementJson.js";
-import { checkFoundation, formatFoundationText } from "./cli/engagementFoundation.js";
+import { checkFoundation, formatFoundationText, foundationRepoFilter } from "./cli/engagementFoundation.js";
 import { engagementBriefFor, formatEngagementBriefText } from "./cli/engagementBrief.js";
 import { detectSliceDocCollisions } from "./catalog/modelCollisionValidate.js";
 import { checkLedger, readLedgerWaiverTrailers, applyLedgerWaivers, LedgerWaiveSource } from "./cli/ledgerCheck.js";
@@ -3888,8 +3888,9 @@ engagement
   .argument("<file>", "input .em file")
   .argument("<slug>", "engagement slug")
   .requiredOption("--code <dir>", "the target repository (or the directory the constitution's \"where a slice's code lives\" rule points at)")
+  .option("--repo <id>", "the repo id --code is a checkout of (GH #598), for a model with a code map: only the events an element placed in that repository emits or reads are checked. Without it every event is checked")
   .option("--json", "print a JSON document instead of text (same document as the MCP engagement_foundation tool)")
-  .action((file: string, slug: string, opts: { code: string; json?: boolean }) => {
+  .action((file: string, slug: string, opts: { code: string; repo?: string; json?: boolean }) => {
     if (!existsSync(opts.code) || !statSync(opts.code).isDirectory()) {
       console.error(`em engagement foundation: --code ${opts.code} is not a directory`);
       process.exit(1);
@@ -3900,7 +3901,16 @@ engagement
       console.error(`em engagement foundation: ${members.message}`);
       process.exit(1);
     }
-    const check = checkFoundation(model, members.members, members.idx, opts.code);
+    let inRepo: Parameters<typeof checkFoundation>[4];
+    if (opts.repo !== undefined) {
+      const filter = foundationRepoFilter(file, model, refs, opts.repo);
+      if (!filter.ok) {
+        console.error(`em engagement foundation: ${filter.message}`);
+        process.exit(1);
+      }
+      inRepo = filter.inRepo;
+    }
+    const check = checkFoundation(model, members.members, members.idx, opts.code, inRepo);
     process.stdout.write((opts.json ? buildEngagementFoundationJson(file, slug, check) : formatFoundationText(slug, check)) + "\n");
     if (!check.ok) process.exitCode = 1;
   });
@@ -3998,7 +4008,7 @@ engagement
       return;
     }
     writeFileSync(loaded.path, result.text);
-    console.log(unitOf ? `set ${key}@${unitOf.repo}: ${unitOf.state} — slice ${key}: ${result.entry.state} (${loaded.path})` : `set ${key}: ${result.entry.state} (${loaded.path})`);
+    console.log(unitOf ? `set ${key}@${unitOf.repo}: ${unitOf.state} — slice ${key}: ${result.entry.state}, ${(result.entry.units ?? []).filter((x) => x.state === "merged").length} of ${(result.entry.units ?? []).length} units merged (${loaded.path})` : `set ${key}: ${result.entry.state} (${loaded.path})`);
   });
 
 engagement

@@ -782,6 +782,13 @@ function describeCycle(remaining: string[], inPreds: Map<string, string[]>): str
   return [...cycle, cycle[0]].join(" -> ");
 }
 
+/** GH #598: the plan nodes that can start now — still `planned`, on a slice that is not held,
+ *  with every node they wait for `merged`. */
+export function startableUnits<U extends { id: string; partOf: string; state?: string; dependsOn: string[] }>(units: readonly U[], heldSlices: ReadonlySet<string>): U[] {
+  const stateOf = new Map(units.map((u) => [u.id, u.state]));
+  return units.filter((u) => u.state === "planned" && !heldSlices.has(u.partOf) && u.dependsOn.every((d) => stateOf.get(d) === "merged"));
+}
+
 export function formatEngagementPlanText(p: EngagementPlan): string {
   const lines = [`engagement "${p.slug}" (${p.status}) — ${p.slices.length} slice(s) in ${p.levels.length} level(s), parallel ${p.parallel}${p.tracking ? `, tracking ${p.tracking}` : ""}`];
   if (p.context.length > 0) lines.push(`context: ${p.context.join(", ")}`);
@@ -802,6 +809,15 @@ export function formatEngagementPlanText(p: EngagementPlan): string {
         );
       }
     }
+  }
+  // GH #598 (field proof): levels read as a gate, and a lead held level 1 until level 0 had
+  // merged. A node is startable when everything it is "after" has merged; say which those are.
+  if (p.units !== undefined) {
+    const startable = startableUnits(p.units, new Set(p.slices.filter((x) => x.held).map((x) => x.key)));
+    lines.push(
+      `startable now: ${startable.length > 0 ? startable.map((u) => u.id).join(", ") : "none"}`,
+      `  (a unit or closing step is startable when everything it is "after" has merged. Levels order the reading; they do not gate.)`,
+    );
   }
   // GH #239: the one question round before fan-out. Advisory — nothing above is held by it.
   if (p.preflight.length > 0) {

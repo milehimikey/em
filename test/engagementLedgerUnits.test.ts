@@ -25,7 +25,10 @@ describe("deriveSliceState", () => {
     expect(deriveSliceState(u("merged", "merged"))).toBe("merged");
     expect(deriveSliceState(u("merged", "review"))).toBe("review");
     expect(deriveSliceState(u("awaiting-merge", "building"))).toBe("building");
-    expect(deriveSliceState(u("merged", "planned"))).toBe("planned");
+    // One unit under way, a sibling not started: the slice is building, not planned (GH #550).
+    expect(deriveSliceState(u("merged", "planned"))).toBe("building");
+    expect(deriveSliceState(u("review", "planned"))).toBe("building");
+    expect(deriveSliceState(u("planned", "planned"))).toBe("planned");
     expect(deriveSliceState(u("merged", "held"))).toBe("held");
     expect(deriveSliceState(u("review", "gap"))).toBe("gap");
     expect(deriveSliceState(u("held", "gap"))).toBe("held");
@@ -69,14 +72,15 @@ describe("the Ledger per work unit (GH #537)", () => {
   it("layout 3: each unit is recorded on the slice's one line, and the slice is merged only when both are", () => {
     const a = set("place-order", "--unit", "web", "--state", "review", "--branch", "impl/place-order", "--base", "main", "--pr", "https://github.com/acme/web/pull/12");
     expect(a.status).toBe(0);
-    expect(a.stdout).toContain("set place-order@web: review — slice place-order: planned");
+    expect(a.stdout).toContain("set place-order@web: review — slice place-order: building, 0 of 2 units merged");
     expect(text()).toContain('engagementSchemaVersion: "1.4"');
     expect(text()).toContain(
-      '  - {key: place-order, state: planned, branch: null, base: null, pr: null, units: [{repo: web, state: review, branch: "impl/place-order", base: "main", pr: "https://github.com/acme/web/pull/12"}, {repo: orders, state: planned, branch: null, base: null, pr: null}]}',
+      '  - {key: place-order, state: building, branch: null, base: null, pr: null, units: [{repo: web, state: review, branch: "impl/place-order", base: "main", pr: "https://github.com/acme/web/pull/12"}, {repo: orders, state: planned, branch: null, base: null, pr: null}]}',
     );
     expect(set("place-order", "--unit", "web", "--state", "merged").status).toBe(0);
     let parsed = parseEngagementFile(text());
-    expect(parsed.ok && parsed.file.slices.find((s) => s.key === "place-order")!.state).toBe("planned");
+    // One unit merged, the other not started: building, never planned (GH #550).
+    expect(parsed.ok && parsed.file.slices.find((s) => s.key === "place-order")!.state).toBe("building");
     expect(set("place-order", "--unit", "orders", "--state", "awaiting-merge", "--pr", "https://github.com/acme/orders/pull/31").status).toBe(0);
     parsed = parseEngagementFile(text());
     expect(parsed.ok && parsed.file.slices.find((s) => s.key === "place-order")!.state).toBe("awaiting-merge");
@@ -137,7 +141,7 @@ describe("the Ledger per work unit (GH #537)", () => {
     let entry = (parseEngagementFile(text()) as any).file.slices.find((s: any) => s.key === "cancel-order");
     // payments joined as planned; web is kept as a record but the slice follows orders + payments.
     expect(entry.units.map((u: any) => [u.repo, u.state])).toEqual([["payments", "planned"], ["orders", "merged"], ["web", "held"]]);
-    expect(entry.state).toBe("planned");
+    expect(entry.state).toBe("building");
     expect(set("cancel-order", "--unit", "payments", "--state", "merged").status).toBe(0);
     entry = (parseEngagementFile(text()) as any).file.slices.find((s: any) => s.key === "cancel-order");
     expect(entry.state).toBe("merged");

@@ -59,14 +59,18 @@ export interface EngagementSliceEntry {
 }
 
 /** GH #537: a slice's state from its units. `merged` only when every unit is; a hold or a gap
- *  on any unit is the slice's; otherwise the slice is as far along as its least advanced unit. */
+ *  on any unit is the slice's; otherwise the slice is as far along as its least advanced unit,
+ *  and never `planned` once any unit has started. */
 export function deriveSliceState(units: readonly EngagementUnitEntry[]): LedgerState {
   if (units.length === 0) return "planned";
   if (units.every((u) => u.state === "merged")) return "merged";
   if (units.some((u) => u.state === "held")) return "held";
   if (units.some((u) => u.state === "gap")) return "gap";
   const order: LedgerState[] = ["planned", "building", "validating", "review", "awaiting-merge", "merged"];
-  return order[Math.min(...units.map((u) => order.indexOf(u.state)))];
+  const least = order[Math.min(...units.map((u) => order.indexOf(u.state)))];
+  // Found in the field proof (GH #550): with one unit merged and its sibling not yet started the
+  // slice read `planned`, as if nothing had happened. A slice with any unit under way is building.
+  return least === "planned" && units.some((u) => u.state !== "planned") ? "building" : least;
 }
 
 export interface EngagementFile {

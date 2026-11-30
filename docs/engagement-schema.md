@@ -94,7 +94,8 @@ its own branch and pull request. The Ledger records each one, on the slice's own
 
 - **The slice's own `state` is derived from its units** every time one is set, and is never set
   directly: `merged` only when every unit is `merged`; `held` or `gap` when any unit is; otherwise
-  the state of its least advanced unit. So a slice in two repositories is `merged` only when both
+  the state of its least advanced unit, except that a slice with any unit past `planned` is at
+  least `building`. So a slice in two repositories is `merged` only when both
   halves are. Its own `branch`, `base` and `pr` stay as they were.
 - `em engagement set <file> <slug> <key> --unit <repo> --state …` records one unit. The first
   such write adds a record for every unit the code map gives the slice (the others `planned`)
