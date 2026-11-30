@@ -18,7 +18,7 @@ export interface StorylineVariant {
 export function embedStorylinePicker(svg: string, variants: StorylineVariant[]): string {
   if (variants.length === 0) return svg;
   const metadata = `<metadata id="em-storylines">${escXml(JSON.stringify(variants))}</metadata>`;
-  return svg.replace(/(<svg\b[^>]*>)/, `$1${metadata}`);
+  return svg.replace(/(<svg\b[^>]*>)/, (m) => m + metadata);
 }
 
 function escXml(s: string): string {

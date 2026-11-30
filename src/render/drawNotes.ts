@@ -400,7 +400,7 @@ export function appendNoteLegend(
     sections +
     `</g>`;
 
-  return out.replace(/(<\/g>\s*)(<\/svg>)/, `$1${legend}$2`);
+  return out.replace(/(<\/g>\s*)(<\/svg>)/, (_m, g: string, end: string) => g + legend + end);
 }
 
 /** One "Kept current by" legend row: `<View> — Event A, Event B` (no number: nothing on the

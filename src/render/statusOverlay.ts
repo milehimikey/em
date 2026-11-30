@@ -117,7 +117,7 @@ export function appendStatusLegend(svg: string, grid: Grid, statuses: (string | 
     sections +
     `</g>`;
 
-  return out.replace(/(<\/g>\s*)(<\/svg>)/, `$1${legend}$2`);
+  return out.replace(/(<\/g>\s*)(<\/svg>)/, (_m, g: string, end: string) => g + legend + end);
 }
 
 function n(v: number): string {

@@ -311,15 +311,17 @@ function withOverlays(
   out = tagSliceAttrs(out, model);
   const sliceOverlay = buildSliceOverlay(out, grid, rects, docs);
   // arrowhead markers + slice metadata/style go just inside <svg …>
-  out = out.replace(/(<svg\b[^>]*>)/, `$1${defs}${sliceOverlay}`);
+  // A function replacement: the inserted text carries slice docs, and `$&`, `$1`, `` $` `` or `$'` in a
+  // replacement STRING would be read as a pattern (GH #588).
+  out = out.replace(/(<svg\b[^>]*>)/, (m) => m + defs + sliceOverlay);
   // edges go under the boxes: just before the first node group
   const nodeAt = out.search(/<g\b[^>]*class="node"[^>]*>/);
   if (nodeAt >= 0) out = out.slice(0, nodeAt) + group + out.slice(nodeAt);
-  else out = out.replace(/<\/svg>/, `${group}</svg>`);
+  else out = out.replace(/<\/svg>/, () => `${group}</svg>`);
   // note/issue/divergence/loops-to markers go on top of the boxes — inside the graph
   // transform group (so they share the box coordinate space) but after every node, as the
   // last children of that group, making them the topmost clickable layer.
-  out = out.replace(/(<\/g>\s*)(<\/svg>)/, `${bands}${notes}${issues}${divergences}${loopsTo}$1$2`);
+  out = out.replace(/(<\/g>\s*)(<\/svg>)/, (m) => bands + notes + issues + divergences + loopsTo + m);
   // grow the canvas and append the legend below the diagram (root coords)
   out = appendNoteLegend(out, model, hrefOf);
   out = appendStatusLegend(out, grid, statuses);
