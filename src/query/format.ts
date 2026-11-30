@@ -49,7 +49,8 @@ export function formatSlices(results: SliceQueryEntry[]): string {
         tagList("personas", r.personas) +
         tagList("contexts", r.contexts) +
         tagList("tags", r.tags) +
-        (r.places === undefined ? "" : tagList("places", r.places.map(formatPlace))),
+        (r.places === undefined ? "" : tagList("places", r.places.map(formatPlace))) +
+        (r.unitsOutstanding === undefined ? "" : tagList("units-outstanding", r.unitsOutstanding)),
     )
     .join("\n");
 }

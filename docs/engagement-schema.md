@@ -97,6 +97,12 @@ its own branch and pull request. The Ledger records each one, on the slice's own
   the state of its least advanced unit, except that a slice with any unit past `planned` is at
   least `building`. So a slice in two repositories is `merged` only when both
   halves are. Its own `branch`, `base` and `pr` stay as they were.
+- **A unit in a deferred repository has no record** (GH #587). A repository `system.yaml` marks
+  `deferred: true` is not being built yet, so the units placed there are not owed and the slice
+  follows the others. A slice left with one owed unit is a one-line entry, set with no `--unit`.
+- **A slice that shipped with a unit still to build.** When a later engagement records a unit of
+  such a slice, the units its shipped record (`implementedIn: <repo>=<url>,…`) already names
+  start out `merged`, with their links.
 - `em engagement set <file> <slug> <key> --unit <repo> --state …` records one unit. The first
   such write adds a record for every unit the code map gives the slice (the others `planned`)
   and raises the file's `engagementSchemaVersion` to `"1.4"`.

@@ -3018,6 +3018,7 @@ publishes them as `units`:
 | `state`, `pr` | Where the node stands (plan schema `1.7`, GH #537). A work unit's Ledger state and recorded PR URL: its own record for a slice in several repositories, the slice's for a one-unit slice. A closing step is `merged` once the slice doc records the slice as shipped, `planned` until then; its `pr` is `null`. It is read from the slice doc in the working tree, so on the unmerged closing branch it already reads `merged`; `main` is where it counts |
 | `marker` | The exact line to put in the pull request body. With `branch`, it is the join key: a slice's pull requests can be found on the forge by `Em-Unit: <modelKey>:<sliceKey>@` |
 | `dependsOn` | Ids of the nodes this one waits for |
+| `deferred` | Present, and `true`, on a work unit in a repository `system.yaml` marks `deferred: true` (GH #587), and on the closing step of a slice whose every unit is deferred. Absent otherwise. A deferred node is not owed: no other node waits for it unless it calls it, and its `state` is `planned` unless a record was written for it before the repository was deferred, which is kept. The engagement that finished a slice also shows `deferred` on a unit that was deferred when it did, after the mark is removed |
 
 `partOf` and `dependsOn` are the only relations. Nodes with the same `partOf` are siblings and
 need no edge.
@@ -3025,7 +3026,7 @@ need no edge.
 - **Units of one slice build in parallel**, each against the slice's generated contract. Only a
   slice with **no `public` element** has no contract to build against; there, a unit that only
   calls (a `ui`, a reaction) `dependsOn` the units that provide (a command, an event, a view).
-- **The closing step** `dependsOn` every work unit of its slice. It is where the binding entries
+- **The closing step** `dependsOn` every work unit of its slice that is not `deferred`. It is where the binding entries
   the implementers hand back are written and `em slice mark-implemented` is run, on a branch of
   the model's repository. It is a node so that any harness can schedule it.
 - **`em` derives this graph and publishes it. It does not store it, run it, or hold claims.**
@@ -3034,6 +3035,9 @@ need no edge.
 - `slices[]` and `levels[]` are unchanged: one Ledger row per slice.
 - An element the code map does not place is in no unit, and is named by a `preflight` finding
   of kind `element-unplaced`.
+- A unit that waits for a unit in a deferred repository cannot start, and is named by a
+  `preflight` finding of kind `unit-waits-on-deferred`. It happens only in a slice with no
+  `public` element, where a caller waits for its provider.
 - **`units` is absent when the model has no code map.** Every slice is then its own single unit,
   and the document is 1.6's apart from the version string.
 
@@ -3454,7 +3458,9 @@ whose entries are verb-shaped:
   error listing the declared ones. Since query schema `1.4` (GH #529) a slice of a model that has a
   [`code-map.yaml`](code-map-schema.md) also carries `places`, `{ repo, root }[]`: the places its
   elements live in, the same list `em export` gives as `slice.places`. The key is absent for a
-  model with no code map. `--repo <id>` keeps the slices with a place in that repo, and is echoed
+  model with no code map. A slice that closed while one of its repositories was deferred
+  (GH #587) carries `unitsOutstanding`, the repo ids its shipped record does not name; the key is
+  absent when there is none. `--repo <id>` keeps the slices with a place in that repo, and is echoed
   in `args` only when given, so a query without it answers as it did in `1.3` apart from the
   version.
 - `invariant` results carry `{ id, sliceRef, sliceName, docPath, status, citations, rule, declaredIn }` —
@@ -3549,7 +3555,7 @@ repository lists those repositories here, once. The key is optional, and a manif
 ```yaml
 systemSchemaVersion: "2.1"
 name: Storefront
-repos:                          # optional; repo id -> { remote }
+repos:                          # optional; repo id -> { remote, deferred? }
   storefront-web: { remote: "git@github.com:acme/storefront-web.git" }
   checkout-svc:   { remote: "https://github.com/acme/checkout-svc.git" }
 models:
@@ -3566,6 +3572,12 @@ models:
   `Em-Unit: <model>:<slice>@close` in its pull request.
 - **`remote`** is required: the clone URL or `git@host:owner/repo.git` address, one string with
   no whitespace. It is recorded, never fetched. `em` does not clone, pull or push.
+- **`deferred: true`** is optional (GH #587) and says the repository is **not being built yet**:
+  a phone app that follows the API, a connector for a source not yet in scope. The model keeps
+  the elements placed there. Their work is not owed: a work unit in a deferred repository has
+  no brief and no Ledger record, nothing waits for it, and its slice closes with the units that
+  were built ([multi-repo.md](multi-repo.md#a-repository-built-later)). Remove the key when the
+  repository is being built. `false` is the same as leaving it out.
 - **No local paths.** Where a repository is checked out on one machine is not a fact about the
   system, so it never goes in this file.
 - 2.1 is additive. A 2.0 manifest reads exactly as before, `em` still writes 2.0 (the

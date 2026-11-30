@@ -70,7 +70,7 @@ import {
   engagementStatusFor,
   formatEngagementPlanText,
   formatEngagementStatusText,
-  workUnitReposOf,
+  workUnitsOf,
 } from "./cli/engagement.js";
 import { LEDGER_STATES, engagementPath, loadEngagement, openEngagementSlices, readOpenEngagements } from "./cli/engagementFile.js";
 import { buildEngagementBriefJson, buildEngagementFoundationJson, buildEngagementPlanJson, buildEngagementStatusJson } from "./emit/engagementJson.js";
@@ -1170,18 +1170,30 @@ slice
     }
 
     // GH #539: a slice whose code is in more than one repository is recorded unit by unit.
-    const unitRepos = workUnitReposOf({ file, model, refs }, buildUnitIndex(model, refs, dirname(file)), sliceKey);
+    // GH #587: a unit in a repository marked `deferred: true` is not owed. The doc flips when
+    // every owed unit has its pull request, and its record names the repositories that were built.
+    const sliceUnits = workUnitsOf({ file, model, refs }, buildUnitIndex(model, refs, dirname(file)), sliceKey);
+    const unitRepos = sliceUnits?.owed ?? null;
+    const deferredRepos = sliceUnits?.deferred ?? [];
     const failUnit = (m: string): never => {
       console.error(`em slice mark-implemented: ${m}`);
       process.exit(1);
     };
     if (opts.unit !== undefined) {
       if (unitRepos === null) failUnit(`--unit ${opts.unit}: the model has no code-map.yaml, so slice "${sliceKey}" ships as one pull request — drop --unit`);
+      else if (deferredRepos.includes(opts.unit)) failUnit(`--unit ${opts.unit}: repo "${opts.unit}" is marked \`deferred: true\` in system.yaml, so slice "${sliceKey}" owes no unit there — remove the mark when that repository is being built`);
       else if (!unitRepos.includes(opts.unit)) failUnit(`--unit ${opts.unit}: slice "${sliceKey}" has no work unit in repo "${opts.unit}" — its units are in: ${unitRepos.join(", ") || "(none)"}`);
     } else if (unitRepos !== null && unitRepos.length > 1) {
       failUnit(`slice "${sliceKey}" has ${unitRepos.length} work units (${unitRepos.join(", ")}) — record each pull request with --unit <repo>; the doc flips when every unit has one`);
+    } else if (unitRepos !== null && unitRepos.length === 0 && deferredRepos.length > 0) {
+      failUnit(`slice "${sliceKey}" owes no work unit: every repository its code is in (${deferredRepos.join(", ")}) is marked \`deferred: true\` in system.yaml — nothing was built to record`);
     }
-    const perUnit = opts.unit !== undefined && unitRepos !== null && unitRepos.length > 1 ? { repo: opts.unit, all: unitRepos } : undefined;
+    // Per-unit record whenever the slice's code is in more than one repository, deferred ones
+    // included: with one owed unit and one deferred, the record still says which was built.
+    let perUnit: { repo: string; all: string[]; deferred: string[] } | undefined;
+    if (unitRepos !== null && unitRepos.length + deferredRepos.length > 1) {
+      perUnit = { repo: opts.unit ?? unitRepos[0], all: unitRepos, deferred: deferredRepos };
+    }
 
     const result = runMarkImplemented(model, refs, dirname(file), sliceKey, prUrl, opts.on ?? localIsoDate(), perUnit);
     if (!result.ok) {
@@ -1214,7 +1226,7 @@ slice
     }
     console.log(
       result.changed
-        ? `marked implemented: ${result.path} (implementedIn: ${prUrl})`
+        ? `marked implemented: ${result.path} (implementedIn: ${result.implementedIn ?? prUrl})`
         : `already implemented (no-op): ${result.path}`,
     );
     if (result.openedDraft) {
@@ -2614,6 +2626,7 @@ repos
       localFileProblems: resolved.localFileProblems,
       localFileIgnored,
       repos: resolved.resolutions,
+      deferred: declaredRepos.filter((r) => r.deferred).map((r) => r.id),
       // GH #546: the model repository's pin, and any code repository that fixes its own.
       emPin: (() => {
         const anchor = resolved.modelRepoRoot ?? startDir;
@@ -4008,7 +4021,11 @@ engagement
       return;
     }
     writeFileSync(loaded.path, result.text);
-    console.log(unitOf ? `set ${key}@${unitOf.repo}: ${unitOf.state} — slice ${key}: ${result.entry.state}, ${(result.entry.units ?? []).filter((x) => x.state === "merged").length} of ${(result.entry.units ?? []).length} units merged (${loaded.path})` : `set ${key}: ${result.entry.state} (${loaded.path})`);
+    // GH #587: count the units owed today; a record for a repository deferred since is not one.
+    const owedNow = workUnitsOf({ file, model, refs }, buildUnitIndex(model, refs, dirname(file)), key)?.owed;
+    const allUnits = result.entry.units ?? [];
+    const owedUnits = owedNow && allUnits.some((x) => owedNow.includes(x.repo)) ? allUnits.filter((x) => owedNow.includes(x.repo)) : allUnits;
+    console.log(unitOf ? `set ${key}@${unitOf.repo}: ${unitOf.state} — slice ${key}: ${result.entry.state}, ${owedUnits.filter((x) => x.state === "merged").length} of ${owedUnits.length} units merged (${loaded.path})` : `set ${key}: ${result.entry.state} (${loaded.path})`);
   });
 
 engagement

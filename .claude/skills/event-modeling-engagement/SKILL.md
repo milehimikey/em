@@ -251,6 +251,13 @@ say which repository each is in. The ceiling counts **units in flight**, not sli
 `element-unplaced` pre-flight finding means an element is in no unit: it goes to the human in
 the same question round, and the fix is in `code-map.yaml`, in a design session.
 
+**A deferred repository.** A unit the plan marks `deferred` is in a repository `system.yaml`
+marks `deferred: true`: it is not being built yet. Never cut a worktree for it, never dispatch
+it, and never ask for its checkout. `em engagement brief` prints no brief for it, the Ledger has
+no record for it, and the slice's closing step does not wait for it. A slice with one owed unit
+is recorded with `em engagement set` and no `--unit`. A `unit-waits-on-deferred` pre-flight
+finding goes to the human in the question round: that unit cannot start in this engagement.
+
 **Cut and dispatch (section 3), per unit.** A unit is startable when its slice is not held and
 every node in its `dependsOn` is `merged`. The text plan ends with a `startable now:` line that
 lists them; go by that line, not by the levels. **Levels order the reading and never gate:** a
@@ -294,7 +301,7 @@ all of them have merged. Each PR still merges independently, in any order.
 
 **After a merge (section 6).** `em engagement set <model>.em <slug> <key> --unit <repo> --state
 merged`, then remove that worktree: `git -C <repo path> worktree remove .claude/worktrees/<key>`.
-A slice reads `merged` only when every one of its units does. A unit whose `dependsOn` just
+A slice reads `merged` only when every one of its owed units does. A unit whose `dependsOn` just
 cleared becomes startable. When all of a slice's units are `merged`, its closing step is due.
 
 **The closing step (`close:<key>`), in the model's repository.** It is the node the plan lists
@@ -314,7 +321,9 @@ Do it yourself; it is bookkeeping, not slice code. Once every unit of the slice 
    `em conform bindings check <model>.em --slice <key> --exit-code`. Exit 0 is required.
 4. Record each unit's pull request:
    `em slice mark-implemented <model>.em <key> <pr-url> --unit <repo>`, once per unit. The doc
-   flips to `implemented` on the last one. Then `em slice index <model>.em`.
+   flips to `implemented` on the last owed one; a unit in a deferred repository is not owed, and
+   the record names the repositories that were built. For a slice that shipped earlier with a
+   unit still to build, the same command adds that unit to the record and nothing else moves. Then `em slice index <model>.em`.
 5. Commit, and `gh pr create --base main` with the node's `prTitle` and its `marker` line in the
    body. The human merges it like any other PR. The plan then reports the closing step `merged`,
    because the slice doc records the slice as shipped. The plan reads the doc in the working

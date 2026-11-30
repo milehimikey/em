@@ -55,8 +55,9 @@ export function planRepoConformance(input: {
   const places = loadModelPlaces(input.modelFile, input.model, input.refs);
   const recorded = input.recordedRevision === null ? null : parseRevision(input.recordedRevision);
   const alsoInPlay = [
-    ...(places.kind === "ok" ? places.all.map((p) => p.repo) : []),
-    ...(recorded?.kind === "per-repo" ? recorded.revisions.map((r) => r.repo) : []),
+    // GH #587: a repository marked `deferred: true` has no code to compare.
+    ...(places.kind === "ok" ? places.all.map((p) => p.repo).filter((r) => !places.deferredRepos.includes(r)) : []),
+    ...(recorded?.kind === "per-repo" ? recorded.revisions.map((r) => r.repo).filter((r) => places.kind !== "ok" || !places.deferredRepos.includes(r)) : []),
   ];
   const built = buildBindingRepos({
     modelFile: input.modelFile,

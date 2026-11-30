@@ -38,7 +38,7 @@ import { docFolders } from "../catalog/docLocate.js";
 import { authoredScenarios } from "../catalog/sliceSections.js";
 import { extractInvariantIds } from "../catalog/invTokens.js";
 import { EngagementFile, EngagementSliceEntry, loadEngagement } from "./engagementFile.js";
-import { UnitIndex, buildUnitIndex, effectiveTracking, missingKeys, missingMessage, resolvePrTitle, unitOfElement, SLICE_BASE } from "./engagement.js";
+import { shippedUnitsOf, UnitIndex, buildUnitIndex, effectiveTracking, missingKeys, missingMessage, resolvePrTitle, unitOfElement, SLICE_BASE } from "./engagement.js";
 import { loadModelPlaces } from "../codemap/modelPlaces.js";
 import { deriveUnits, EngagementPlanUnit } from "./engagementUnits.js";
 
@@ -151,7 +151,7 @@ export interface BriefUnit {
   /** Ids of the units this one waits for (see the plan's `units[].dependsOn`). */
   dependsOn: string[];
   /** The slice's other work units: read-only context, built by someone else. */
-  siblings: { id: string; repo: string; roots: string[]; elements: BriefElementSummary[] }[];
+  siblings: { id: string; repo: string; roots: string[]; elements: BriefElementSummary[]; /** GH #587: in a repository not built yet. */ deferred?: true }[];
   /** The slice's closing step, which writes the bindings file from what the units hand back. */
   closingStep: string;
   /** The binding entries to hand back — this unit's elements, each carrying `repo:`. */
@@ -405,7 +405,9 @@ function buildSliceBrief(
       elements: mine,
       marker: forUnit.unit.marker,
       dependsOn: forUnit.unit.dependsOn,
-      siblings: forUnit.all.filter((u) => u.kind === "unit" && u.id !== forUnit.unit.id).map((u) => ({ id: u.id, repo: u.repo, roots: u.roots, elements: summaries(u) })),
+      siblings: forUnit.all
+        .filter((u) => u.kind === "unit" && u.id !== forUnit.unit.id)
+        .map((u) => ({ id: u.id, repo: u.repo, roots: u.roots, elements: summaries(u), ...(u.deferred ? { deferred: true as const } : {}) })),
       closingStep: forUnit.all.find((u) => u.kind === "close")!.id,
       bindingsHandBack: buildUnitBindingsHandBack(forUnit.unit.repo, mine, invariantIds),
       isolationNote: unitIsolationNote(forUnit.unit.repo, forUnit.unit.roots),
@@ -482,8 +484,16 @@ export function engagementBriefFor(
       // Nothing to brief is not the same as nothing to do: the slice's elements are unplaced.
       return { ok: false, message: `slice "${entry.key}" has no work unit — code-map.yaml places none of its elements; run \`em validate\` and place them` };
     }
-    const work = everyUnit.filter((u) => wantRepo === null || u.repo === wantRepo);
+    // GH #587: a unit in a deferred repository has no brief unless it is asked for by name.
+    // A unit the slice's shipped record already names is built: no brief for it either.
+    const built = shippedUnitsOf(input, idx, entry.key)?.links.map((l) => l.repo) ?? [];
+    const work = everyUnit.filter((u) => (wantRepo === null ? !u.deferred && !built.includes(u.repo) : u.repo === wantRepo));
     for (const unit of work) slices.push(buildSliceBrief(input, loaded.file, idx, entry, inlineContext, { unit, all }));
+  }
+  // GH #587: nothing to brief because every unit is in a deferred repository is said, not shown
+  // as an empty page.
+  if (wantRepo === null && slices.length === 0) {
+    return { ok: false, message: `${opts.sliceKey ? `slice "${opts.sliceKey}"` : `engagement "${slug}"`} has no work unit to brief: each is in a repository marked \`deferred: true\` in system.yaml, or is already built — ask for one by name with --unit <repo>` };
   }
   if (wantRepo !== null && slices.length === 0) {
     return { ok: false, message: `--unit ${wantRepo}: no work unit in repo "${wantRepo}"${opts.sliceKey ? ` for slice "${opts.sliceKey}"` : ` in engagement "${slug}"`}` };
@@ -522,7 +532,7 @@ function formatOneBrief(brief: EngagementBrief, s: EngagementBriefSlice): string
     } else {
       lines.push("", "The rest of the slice is built by other units. They are context: read them to know what you connect to, do not build them.");
       for (const sib of u.siblings) {
-        lines.push(`- \`${sib.id}\` in \`${sib.repo}\`: ${sib.elements.map((el) => `${el.kind} \`${el.name}\``).join(", ") || "(no elements)"}`);
+        lines.push(`- \`${sib.id}\` in \`${sib.repo}\`: ${sib.elements.map((el) => `${el.kind} \`${el.name}\``).join(", ") || "(no elements)"}${sib.deferred ? " — deferred: that repository is not built yet, and nothing of it exists to call" : ""}`);
       }
       lines.push(
         u.dependsOn.length > 0

@@ -21,6 +21,9 @@ export interface ReposCheckReport {
   /** `true`/`false` when the per-machine file exists and git could say whether it is ignored. */
   localFileIgnored: boolean | null;
   repos: RepoResolution[];
+  /** GH #587: the repo ids `system.yaml` marks `deferred: true` (not built yet). One with no
+   *  checkout is not a failure: nothing is owed there. */
+  deferred: string[];
   /** GH #546: the one em pin of the system — the model repository's `.em-version` — or `null`
    *  when it carries none. */
   emPin: { version: string; file: string } | null;
@@ -36,7 +39,7 @@ export function reposCheckOk(report: ReposCheckReport): boolean {
   return (
     report.manifestProblem === null &&
     report.localFileProblems.length === 0 &&
-    report.repos.every((r) => r.status === "resolved") &&
+    report.repos.every((r) => r.status === "resolved" || report.deferred.includes(r.id)) &&
     report.ownEmPins.length === 0
   );
 }
@@ -63,6 +66,7 @@ export function buildReposCheckJson(report: ReposCheckReport): string {
         source: r.source,
         remoteMatches: r.remoteMatches,
         actualRemote: r.actualRemote,
+        ...(report.deferred.includes(r.id) ? { deferred: true } : {}),
       })),
       summary: {
         total: report.repos.length,
@@ -70,6 +74,7 @@ export function buildReposCheckJson(report: ReposCheckReport): string {
         missing: report.repos.filter((r) => r.status === "missing").length,
         notAGitRepo: report.repos.filter((r) => r.status === "not-a-git-repo").length,
         ownEmPins: report.ownEmPins.length,
+        ...(report.deferred.length > 0 ? { deferred: report.deferred.length } : {}),
       },
     },
     null,
@@ -94,8 +99,10 @@ export function renderReposCheckText(report: ReposCheckReport): string {
   for (const r of report.repos) {
     const where = r.path === null ? "no path — the model is not in a git repository, so there is no sibling directory to look in" : r.path;
     const via = r.source === null ? "" : `  (${SOURCE_TEXT[r.source]})`;
-    lines.push(`  ${r.id.padEnd(idWidth)}  ${STATUS_TEXT[r.status].padEnd(statusWidth)}  ${where}${via}`);
-    if (r.status === "missing" && r.path !== null) lines.push(`  ${" ".repeat(idWidth)}  no directory there — map it with --repo ${r.id}=<path> or in ${REPOS_LOCAL_FILE}; em does not clone`);
+    const deferred = report.deferred.includes(r.id);
+    lines.push(`  ${r.id.padEnd(idWidth)}  ${STATUS_TEXT[r.status].padEnd(statusWidth)}  ${where}${via}${deferred ? "  deferred: not built yet" : ""}`);
+    if (r.status === "missing" && deferred) lines.push(`  ${" ".repeat(idWidth)}  no checkout is needed while it is deferred`);
+    else if (r.status === "missing" && r.path !== null) lines.push(`  ${" ".repeat(idWidth)}  no directory there — map it with --repo ${r.id}=<path> or in ${REPOS_LOCAL_FILE}; em does not clone`);
     if (r.status === "not-a-git-repo" && r.id !== "self") lines.push(`  ${" ".repeat(idWidth)}  the directory has no .git — point at the root of a checkout`);
     if (r.remoteMatches === false) lines.push(`  ${" ".repeat(idWidth)}  warning: origin is ${r.actualRemote}, the manifest records ${r.remote}`);
   }
@@ -115,7 +122,10 @@ export function renderReposCheckText(report: ReposCheckReport): string {
       lines.push(`  ${p.repo}: ${p.file} fixes em ${p.version} itself — remove it; a code repository runs em at the version the model's repository pins`);
     }
   }
-  const unresolved = report.repos.filter((r) => r.status !== "resolved").length;
-  lines.push(unresolved === 0 ? `${report.repos.length} of ${report.repos.length} repos resolved` : `${report.repos.length - unresolved} of ${report.repos.length} repos resolved, ${unresolved} not`);
+  const resolvedCount = report.repos.filter((r) => r.status === "resolved").length;
+  const deferredOut = report.repos.filter((r) => r.status !== "resolved" && report.deferred.includes(r.id)).length;
+  const unresolved = report.repos.length - resolvedCount - deferredOut;
+  const tail = [unresolved > 0 ? `${unresolved} not` : null, deferredOut > 0 ? `${deferredOut} deferred with no checkout` : null].filter((x) => x !== null);
+  lines.push(`${resolvedCount} of ${report.repos.length} repos resolved${tail.length > 0 ? `, ${tail.join(", ")}` : ""}`);
   return lines.join("\n");
 }
