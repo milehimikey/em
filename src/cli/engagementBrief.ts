@@ -27,7 +27,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Element, NormalizedModel, Slice, collectModelInvariants } from "../model/model.js";
+import { Element, NormalizedModel, Slice, collectModelInvariants, resolveEnumRef, resolveTypeRef } from "../model/model.js";
 import { RefsResult } from "../model/refs.js";
 import { semanticEdges } from "../model/edges.js";
 import { computeModelKey } from "../model/qualifiedRef.js";
@@ -158,6 +158,46 @@ export interface BriefUnit {
   bindingsHandBack: string;
   /** The isolation rule, stated for this unit's place. */
   isolationNote: string;
+  /** Found in the field proof (GH #550): the declared types and enums the slice's fields name,
+   *  with their fields and members. The spec names a type; two repositories have to agree on
+   *  what is in it. Empty when the slice names none. */
+  types: BriefDeclaredType[];
+  /** Found in the field proof (GH #550): the slice's scenarios split by whether their text names
+   *  an element this unit builds. A scenario that names none is another unit's behaviour. */
+  scenarios: { mine: string[]; others: string[] };
+}
+
+export type BriefDeclaredType =
+  | { kind: "type"; name: string; fields: { name: string; type: string | null; optional: boolean }[] }
+  | { kind: "enum"; name: string; members: string[] };
+
+/** The declared types and enums `elements`' fields name, and the ones those types name in turn,
+ *  in the order they are first reached. */
+export function declaredTypesOf(model: NormalizedModel, elements: Element[]): BriefDeclaredType[] {
+  const out: BriefDeclaredType[] = [];
+  const seen = new Set<string>();
+  const visit = (typeStr: string | undefined): void => {
+    const en = resolveEnumRef(typeStr, model.enumsByName);
+    if (en) {
+      if (seen.has(`enum:${en.enumDecl.id}`)) return;
+      seen.add(`enum:${en.enumDecl.id}`);
+      out.push({ kind: "enum", name: en.enumDecl.name, members: [...en.enumDecl.members] });
+      return;
+    }
+    const ty = resolveTypeRef(typeStr, model.typesByName);
+    if (!ty || seen.has(`type:${ty.typeDecl.id}`)) return;
+    seen.add(`type:${ty.typeDecl.id}`);
+    out.push({ kind: "type", name: ty.typeDecl.name, fields: ty.typeDecl.fields.map((f) => ({ name: f.name, type: f.type ?? null, optional: f.optional === true })) });
+    for (const f of ty.typeDecl.fields) visit(f.type);
+  };
+  for (const el of elements) for (const f of el.fields ?? []) visit(f.type);
+  return out;
+}
+
+/** Does `text` name `name` as a whole word (case and spacing aside)? */
+function namesElement(text: string, name: string): boolean {
+  const pattern = name.trim().split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+  return new RegExp(`(?<![\\p{L}\\p{N}])${pattern}(?![\\p{L}\\p{N}])`, "iu").test(text);
 }
 
 export interface EngagementBrief {
@@ -216,7 +256,9 @@ export function buildBindingsExample(key: string, elements: BriefElementSummary[
 export function buildUnitBindingsHandBack(repo: string, elements: BriefElementSummary[], invariantIds: string[]): string {
   const lines = ["elements:"];
   if (elements.length === 0) lines.push("  []");
-  for (const el of elements) lines.push(`  - ref: ${el.ref}`, `    repo: ${repo}`, "    file: TODO", "    identifier: TODO");
+  // One entry per ref: a view read at two points of a slice is one element to bind (GH #550).
+  const once = elements.filter((el, i) => elements.findIndex((x) => x.ref === el.ref) === i);
+  for (const el of once) lines.push(`  - ref: ${el.ref}`, `    repo: ${repo}`, "    file: TODO", "    identifier: TODO");
   if (invariantIds.length > 0) {
     lines.push("invariants:   # only the ones this unit enforces or tests");
     for (const id of invariantIds) lines.push(`  - id: ${id}`, `    enforcedIn: {repo: ${repo}, file: TODO, identifier: TODO}`, `    testedIn: {repo: ${repo}, file: TODO, identifier: TODO}`);
@@ -330,7 +372,8 @@ function buildSliceBrief(
   const ownElements = slice.elements.map((el) => summarizeElement(el, refs, key));
 
   const invariantIds = doc ? extractInvariantIds(doc.body) : collectModelInvariants(model).filter((inv) => inv.element.sliceIndex === sliceIndex).map((inv) => inv.id);
-  const scenarioTitles = doc ? authoredScenarios(doc.body).map((s) => s.title) : [];
+  const scenarios = doc ? authoredScenarios(doc.body) : [];
+  const scenarioTitles = scenarios.map((s) => s.title);
 
   const publicTouching = slicePublicTouching(slice);
   const contractPath = publicTouching ? contractPathFor(input.file, computeModelKey(model, input.file)) : null;
@@ -349,6 +392,11 @@ function buildSliceBrief(
     }
     const summaries = (u: EngagementPlanUnit): BriefElementSummary[] => u.elements.map((r) => byRef.get(r)).filter((e): e is BriefElementSummary => e !== undefined);
     const mine = summaries(forUnit.unit);
+    const sliceElements = model.elements.filter((el) => unitOfElement(model, idx, el.id) === key);
+    const namesMine = (sc: (typeof scenarios)[number]) => {
+      const text = [sc.title, ...sc.given, ...sc.when, ...sc.then].join("\n");
+      return mine.some((el) => namesElement(text, el.name));
+    };
     const recorded = entry.units?.find((u) => u.repo === forUnit.unit.repo);
     unit = {
       id: forUnit.unit.id,
@@ -361,6 +409,8 @@ function buildSliceBrief(
       closingStep: forUnit.all.find((u) => u.kind === "close")!.id,
       bindingsHandBack: buildUnitBindingsHandBack(forUnit.unit.repo, mine, invariantIds),
       isolationNote: unitIsolationNote(forUnit.unit.repo, forUnit.unit.roots),
+      types: declaredTypesOf(model, sliceElements),
+      scenarios: { mine: scenarios.filter(namesMine).map((sc) => sc.title), others: scenarios.filter((sc) => !namesMine(sc)).map((sc) => sc.title) },
     };
     // A slice in several repositories records each unit; this brief shows its own unit's record.
     if (entry.units) entry = { ...entry, state: recorded?.state ?? "planned", branch: recorded?.branch ?? null, base: recorded?.base ?? null, pr: recorded?.pr ?? null };
@@ -481,6 +531,17 @@ function formatOneBrief(brief: EngagementBrief, s: EngagementBriefSlice): string
       );
     }
     lines.push(`The spec below is the whole slice's. The parts about elements that are not yours tell you what your code talks to.`, "");
+    if (u.types.length > 0) {
+      lines.push("## Declared types", "", "The types and enums the slice's fields name, as the model declares them. Every unit of the slice works from these exact fields and values:");
+      for (const t of u.types) {
+        lines.push(
+          t.kind === "enum"
+            ? `- enum \`${t.name}\`: ${t.members.map((m) => `\`${m}\``).join(", ")}`
+            : `- type \`${t.name}\`: ${t.fields.map((f) => `\`${f.name}${f.optional ? "?" : ""}${f.type ? `: ${f.type}` : ""}\``).join(", ") || "(no fields)"}`,
+        );
+      }
+      lines.push("");
+    }
   }
 
   lines.push("## The spec", "");
@@ -531,11 +592,23 @@ function formatOneBrief(brief: EngagementBrief, s: EngagementBriefSlice): string
       ? `- Tests traceable to this slice's invariants: ${s.definitionOfDone.invariantIds.join(", ")}`
       : "- This slice declares no INV-* invariants.",
   );
-  lines.push(
-    s.definitionOfDone.scenarioTitles.length > 0
-      ? `- Tests traceable to this slice's scenarios: ${s.definitionOfDone.scenarioTitles.map((t) => `"${t}"`).join(", ")}`
-      : "- The spec has no authored `### Scenario:` blocks yet.",
-  );
+  if (u && s.definitionOfDone.scenarioTitles.length > 0) {
+    const quoted = (titles: string[]) => titles.map((t) => `"${t}"`).join(", ");
+    lines.push(
+      u.scenarios.mine.length > 0
+        ? `- Tests traceable to the scenarios that name an element you build: ${quoted(u.scenarios.mine)}`
+        : "- No scenario of this slice names an element you build. Test your own elements against the spec's field tables and the declared types.",
+    );
+    if (u.scenarios.others.length > 0) {
+      lines.push(`- Scenarios that name none of your elements describe another unit's behaviour: ${quoted(u.scenarios.others)}. Read them; do not write a stand-in test under their titles. If one does exercise your code, test that part and say so in the PR.`);
+    }
+  } else {
+    lines.push(
+      s.definitionOfDone.scenarioTitles.length > 0
+        ? `- Tests traceable to this slice's scenarios: ${s.definitionOfDone.scenarioTitles.map((t) => `"${t}"`).join(", ")}`
+        : "- The spec has no authored `### Scenario:` blocks yet.",
+    );
+  }
   if (u) {
     lines.push(
       `- **Hand back your binding entries; do not commit a bindings file.** The slice's bindings file (\`${s.definitionOfDone.bindingsPath}\`, see docs/bindings.md) lives in the model's repository and is written once, by the closing step \`${u.closingStep}\`, from what each unit hands back. Put this block in your PR description, completed:`,

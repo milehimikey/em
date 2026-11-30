@@ -243,8 +243,9 @@ Everything in sections 1 to 8 holds, with these changes.
   (`repos[].path`) and use that path, as given, everywhere below.
 - The worktree check (1.4) and the foundation check (1.2) run in each repository a unit works in:
   `git -C <repo path> check-ignore -q .claude/worktrees/x`, and
-  `em engagement foundation <model>.em <slug> --code <repo path>` for each repo whose units hold
-  an event. An event only has to be `present` in the repository its own unit is placed in.
+  `em engagement foundation <model>.em <slug> --code <repo path> --repo <repo id>` for each repo
+  whose units hold an event. `--repo` limits the check to the events an element placed in that
+  repository emits or reads, so a repository is not reported as missing events that live elsewhere.
 
 **The plan (section 2).** Present units under their slices, as the text plan prints them, and
 say which repository each is in. The ceiling counts **units in flight**, not slices. An
@@ -252,7 +253,9 @@ say which repository each is in. The ceiling counts **units in flight**, not sli
 the same question round, and the fix is in `code-map.yaml`, in a design session.
 
 **Cut and dispatch (section 3), per unit.** A unit is startable when its slice is not held and
-every node in its `dependsOn` is `merged`. Units of one slice with empty `dependsOn` start
+every node in its `dependsOn` is `merged`. The text plan ends with a `startable now:` line that
+lists them; go by that line, not by the levels. **Levels order the reading and never gate:** a
+unit on level 1 whose `dependsOn` is empty starts with level 0. Units of one slice with empty `dependsOn` start
 together; they build in parallel against the slice's contract and never wait for each other's
 code. For each startable unit:
 
@@ -315,7 +318,8 @@ Do it yourself; it is bookkeeping, not slice code. Once every unit of the slice 
    flips to `implemented` on the last one. Then `em slice index <model>.em`.
 5. Commit, and `gh pr create --base main` with the node's `prTitle` and its `marker` line in the
    body. The human merges it like any other PR. The plan then reports the closing step `merged`,
-   because the slice doc records the slice as shipped.
+   because the slice doc records the slice as shipped. The plan reads the doc in the working
+   tree: on the closing branch it reads `merged` before the PR has merged. Judge it from `main`.
 
 A slice whose units have all merged but whose closing step has not is **not done**: its doc
 still reads `ready-to-implement`, and its bindings are not recorded. Say so in every hand-back

@@ -54,7 +54,7 @@ import { loadRoster } from "../roster/roster.js";
 import { statusPolicyEntry } from "../policy/policy.js";
 import { computeSliceReadiness } from "../catalog/sliceReadyValidate.js";
 import { engagementMembersFor, engagementPlanFor, engagementStatusFor } from "../cli/engagement.js";
-import { checkFoundation } from "../cli/engagementFoundation.js";
+import { checkFoundation, foundationRepoFilter } from "../cli/engagementFoundation.js";
 import { readOpenEngagements } from "../cli/engagementFile.js";
 import { engagementBriefFor } from "../cli/engagementBrief.js";
 import { buildEngagementBriefJson, buildEngagementFoundationJson, buildEngagementPlanJson, buildEngagementStatusJson } from "../emit/engagementJson.js";
@@ -1375,15 +1375,26 @@ export function createServer(): McpServer {
         "model field and tag field — per event `present` | `incomplete` (missingFields / missingTagFields named) | " +
         "`missing-event`, so the lead can tell \"foundation absent\" from \"foundation incomplete\" before fan-out. " +
         "A text scan, not a type check. Read-only.",
-      inputSchema: { file: fileParam, slug: slugParam, code: z.string().describe("the target repository directory to scan") },
+      inputSchema: {
+        file: fileParam,
+        slug: slugParam,
+        code: z.string().describe("the target repository directory to scan"),
+        repo: z.string().optional().describe("the repo id `code` is a checkout of, for a model with a code map (GH #598): only the events an element placed in that repository emits or reads are checked"),
+      },
     },
-    async ({ file, slug, code }) => {
+    async ({ file, slug, code, repo }) => {
       if (!existsSync(code) || !statSync(code).isDirectory()) return errorResult(`em engagement foundation: --code ${code} is not a directory`);
       const compiled = compileFile(file);
       if ("error" in compiled) return errorResult(compiled.error);
       const members = engagementMembersFor({ file, model: compiled.model, refs: compiled.refs, baseDir: dirname(file) }, slug);
       if (!members.ok) return errorResult(`em engagement foundation: ${members.message}`);
-      return textResult(buildEngagementFoundationJson(file, slug, checkFoundation(compiled.model, members.members, members.idx, code)));
+      let inRepo: Parameters<typeof checkFoundation>[4];
+      if (repo !== undefined) {
+        const filter = foundationRepoFilter(file, compiled.model, compiled.refs, repo);
+        if (!filter.ok) return errorResult(`em engagement foundation: ${filter.message}`);
+        inRepo = filter.inRepo;
+      }
+      return textResult(buildEngagementFoundationJson(file, slug, checkFoundation(compiled.model, members.members, members.idx, code, inRepo)));
     },
   );
 

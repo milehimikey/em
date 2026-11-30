@@ -157,3 +157,26 @@ What "works" means for each layout, as the test suite checks it:
   ([ci.md](ci.md#a-code-repository-run-em-at-the-models-pin)).
 - For models in separate repositories (layout 5), `em system codeowners` and `em system scope`
   read one repository's CODEOWNERS and one repository's diff.
+
+## Found in the field proof, not settled
+
+The release was run on a real project with one model repository and five code repositories
+(GH #550). Three things came out of it that are how `em` works today and may change. Each has an
+open issue for a ruling.
+
+- **A slice is all or nothing across its repositories** (GH #587). A slice is `merged` only when
+  every unit is, and its closing step waits for all of them. There is no hold on one unit and no
+  way to mark a repository as built later. If one repository of a slice is not being built yet (a
+  phone app after the API, say), the slice stays open, its bindings file is not written and it is
+  not recorded as implemented until that repository's unit merges. Plan the first engagements
+  from slices with no unit in the later repository.
+- **A translation or processor is placed with what it reads** (GH #586). A connector that reads
+  a view owned by another service and records facts in its own context is placed in the view's
+  repository, and its command and event in the connector's. That is two units for what is one
+  piece of code. `em validate` does not report it. Put such an element where it runs with an
+  entry under `elements:` in `code-map.yaml`
+  ([code-map-schema.md](code-map-schema.md)). A view that reads events from two contexts needs
+  an entry too, and that one `em validate` does report.
+- **A build of an unreleased `em` cannot be pinned** (GH #584). A release branch reports the last
+  released version until the release commit, so there is no value to write in `.em-version` that
+  names it. Run such a build by path, and add the pin once the release is published.

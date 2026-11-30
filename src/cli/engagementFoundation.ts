@@ -17,7 +17,9 @@
 // proves the contract was written down, not that it type-checks. Pure aside from the fs reads.
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { NormalizedModel, collectTags } from "../model/model.js";
+import { Element, NormalizedModel, collectTags } from "../model/model.js";
+import type { RefsResult } from "../model/refs.js";
+import { loadModelPlaces } from "../codemap/modelPlaces.js";
 import { walkDir } from "../util/walkDir.js";
 import type { UnitIndex } from "./engagement.js";
 
@@ -109,8 +111,12 @@ function readTree(codeDir: string): Map<string, string> {
  * engagement's unit keys; `idx.unitOfSlice` maps a slice index to its unit. Events are listed in
  * model order; a consumed event emitted outside the engagement is still checked (an implementer
  * of the consuming slice imports it from the foundation all the same).
+ *
+ * `inRepo` (GH #598, `--repo <id>`): when the code is in several repositories, `codeDir` is one
+ * of them, and only the events an element placed there emits or reads are owed to it. Without
+ * it every in-scope event is checked, as before.
  */
-export function checkFoundation(model: NormalizedModel, members: string[], idx: UnitIndex, codeDir: string): FoundationCheck {
+export function checkFoundation(model: NormalizedModel, members: string[], idx: UnitIndex, codeDir: string, inRepo: (el: Element) => boolean = () => true): FoundationCheck {
   const memberSet = new Set(members);
   const unitOf = (sliceIndex: number) => idx.unitOfSlice[sliceIndex];
 
@@ -120,11 +126,11 @@ export function checkFoundation(model: NormalizedModel, members: string[], idx: 
   const events = model.elements.filter((el) => el.kind === "event");
   for (const el of events) {
     const unit = unitOf(el.sliceIndex);
-    if (memberSet.has(unit)) emittedBy.set(el.name, unit);
+    if (memberSet.has(unit) && inRepo(el)) emittedBy.set(el.name, unit);
   }
   for (const el of model.elements) {
     const unit = unitOf(el.sliceIndex);
-    if (!memberSet.has(unit)) continue;
+    if (!memberSet.has(unit) || !inRepo(el)) continue;
     for (const source of el.from ?? []) {
       if (events.some((e) => e.name === source)) consumedBy.set(source, (consumedBy.get(source) ?? new Set()).add(unit));
     }
@@ -196,4 +202,16 @@ export function formatFoundationText(slug: string, check: FoundationCheck): stri
       : `foundation ${c.missingEvent > 0 ? "absent for " + c.missingEvent + " event(s)" : ""}${c.missingEvent > 0 && c.incomplete > 0 ? ", " : ""}${c.incomplete > 0 ? "incomplete for " + c.incomplete + " event(s)" : ""} (${c.present} present)`,
   );
   return lines.join("\n");
+}
+
+/** GH #598: `--repo <id>` for the foundation check — which elements the code map places in that
+ *  repository. Refused without a usable code map, or for a repo id no element is placed in. */
+export function foundationRepoFilter(file: string, model: NormalizedModel, refs: RefsResult, repo: string): { ok: true; inRepo: (el: Element) => boolean } | { ok: false; message: string } {
+  const places = loadModelPlaces(file, model, refs);
+  if (places.kind === "none") return { ok: false, message: `--repo ${repo} needs a code-map.yaml beside the model: without one the code is in one repository and every event is checked` };
+  if (places.kind === "invalid") return { ok: false, message: "code-map.yaml cannot be read — run `em validate` and fix it first" };
+  const repos = [...new Set(places.all.map((p) => p.repo))];
+  if (!repos.includes(repo)) return { ok: false, message: `no element is placed in repo "${repo}" — the code map places elements in: ${repos.join(", ")}` };
+  const inRepo = (el: Element): boolean => (places.placement.byRef.get(refs.refById.get(el.id) ?? "")?.places ?? []).some((p) => p.repo === repo);
+  return { ok: true, inRepo };
 }

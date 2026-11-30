@@ -3015,7 +3015,7 @@ publishes them as `units`:
 | `level` | The slice's level |
 | `branch`, `base` | The branch to cut in `repo` (the same name in every repository the slice touches) and `main`: unit pull requests never stack |
 | `prTitle` | The slice's resolved title; a closing step's ends ` [close]` |
-| `state`, `pr` | Where the node stands (plan schema `1.7`, GH #537). A work unit's Ledger state and recorded PR URL: its own record for a slice in several repositories, the slice's for a one-unit slice. A closing step is `merged` once the slice doc records the slice as shipped, `planned` until then; its `pr` is `null` |
+| `state`, `pr` | Where the node stands (plan schema `1.7`, GH #537). A work unit's Ledger state and recorded PR URL: its own record for a slice in several repositories, the slice's for a one-unit slice. A closing step is `merged` once the slice doc records the slice as shipped, `planned` until then; its `pr` is `null`. It is read from the slice doc in the working tree, so on the unmerged closing branch it already reads `merged`; `main` is where it counts |
 | `marker` | The exact line to put in the pull request body. With `branch`, it is the join key: a slice's pull requests can be found on the forge by `Em-Unit: <modelKey>:<sliceKey>@` |
 | `dependsOn` | Ids of the nodes this one waits for |
 
@@ -3056,7 +3056,7 @@ cycle survives both exclusions, `plan` refuses and names it:
 again-continuation edges already excluded): a -> b -> a`. An engagement naming a slice the model
 no longer has is refused too.
 
-### `em engagement foundation <file> <slug> --code <dir> [--json]`
+### `em engagement foundation <file> <slug> --code <dir> [--repo <id>] [--json]`
 
 Is the **foundation PR** (implement.md §8 — every event as a contract, fields verbatim from the
 slice docs' Event tables, the entity's tag) actually in the code, for the events this engagement's
@@ -3100,6 +3100,14 @@ untaggedInModel, identifiers }]`, `counts: { present, incomplete, missingEvent }
 `engagement_foundation` tool returns the same document. The `event-modeling-engagement` skill
 runs this in its precondition step instead of asking for the foundation PR: `missing-event`
 stops; `incomplete` is one question to the human, with the gaps named, not one per implementer.
+
+**`--repo <id>` (GH #598): one repository of several.** For a model with a code map, `--code` is a
+checkout of one repository and only some events are owed to it. `--repo <id>` names which: the
+check then covers the events an element placed in that repository emits or reads, and no other.
+Run it once per repository, `--code <path> --repo <id>`, with the paths `em repos check --json`
+reports. Without `--repo` every event is checked against `--code`, as before, so a repository
+is reported as missing the events that live elsewhere. Refused with no code map, and for a repo
+id no element is placed in. The JSON document has no new key.
 
 ### `em engagement brief <file> <slug> [--slice <key>] [--inline-context] [--json]`
 
@@ -3200,9 +3208,18 @@ them from otherwise).
 
 `--json` (brief schema `1.1`): for a model with a code map each `slices[]` entry is one work
 unit's brief and carries `unit: { id, repo, roots, elements, marker, dependsOn, siblings: [{ id,
-repo, roots, elements }], closingStep, bindingsHandBack, isolationNote }`, and its
+repo, roots, elements }], closingStep, bindingsHandBack, isolationNote, types, scenarios }`, and its
 `ledgerState`/`ledgerBranch`/`ledgerBase`/`ledgerPr` are that unit's own record. `unit` is absent
 with no code map, where the document is 1.0's apart from the version string.
+
+Two of those keys came from the field proof (GH #598). `unit.types` lists the declared types and
+enums the slice's fields name, and the ones those name in turn: `{ kind: "type", name, fields:
+[{ name, type, optional }] }` or `{ kind: "enum", name, members }`. The spec names a type; two
+repositories have to agree on what is in it, and the text brief prints them under `## Declared
+types`. `unit.scenarios` is `{ mine, others }`: the titles of the slice's scenarios whose text
+names an element this unit builds, and the rest. The text brief asks for tests traceable to the
+first list and says the second describes another unit's behaviour, so no stand-in test is
+written for it. The binding entries to hand back list each ref once.
 
 `--json` prints `engagementBriefSchemaVersion: "1.1"`, `generator`, `file`, `engagement` (the
 engagement file's path), `slug`, `inlineContext`, and `slices: [...]` — **always an array**, one
@@ -3240,6 +3257,8 @@ and omitted ones are kept.
   has 2 work units (…) — record each with --unit <repo>`). `--state`/`--branch`/`--base`/`--pr`
   then apply to that unit, `merged` is terminal per unit, and the slice's own state is derived:
   `merged` only when every unit is, `held` or `gap` when any is, else its least advanced unit's
+  (and at least `building` once any unit has started). The line it prints says how many units
+  are merged: `set <key>@<repo>: merged — slice <key>: building, 1 of 2 units merged`
   ([engagement-schema.md](engagement-schema.md#units-a-slice-in-more-than-one-repository-schema-14)).
   For a slice with one unit, `--unit` is accepted and changes nothing about what is written.
   Without a code map there are no units to name and `--unit` is refused.
