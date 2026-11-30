@@ -33,7 +33,9 @@ branch, one pull request, in the model's own repository. Treat it as a node with
 dependencies and its own closing bookkeeping, as before 1.24.0.
 
 A node is **ready** when its slice is not held (`slices[].held` is `null`), its `state` is
-`planned`, and every node in its `dependsOn` is `merged`. That one rule schedules work units and
+`planned`, it is not `deferred`, and every node in its `dependsOn` is `merged`. A `deferred`
+node (GH #587) is a unit in a repository `system.yaml` marks as not built yet: leave it alone.
+The closing step does not wait for it. That one rule schedules work units and
 closing steps alike.
 
 For each work unit, `em engagement brief <model>.em <slug> --slice <key> --unit <repo>` is the

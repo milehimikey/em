@@ -67,6 +67,10 @@ export interface EngagementPlanUnit {
   state?: string;
   /** GH #537: the unit's recorded pull request URL; `null` when none, and for a closing step. */
   pr?: string | null;
+  /** GH #587: present (always `true`) on a work unit in a repository `system.yaml` marks
+   *  `deferred: true`, and on the closing step of a slice whose every unit is deferred. A
+   *  deferred node is not owed: nothing waits for it, and the slice closes without it. */
+  deferred?: true;
 }
 
 export interface UnitSliceInput {
@@ -134,11 +138,13 @@ export function deriveUnits(
     const provides = (els: Element[]): boolean => els.some((el) => el.kind === "command" || el.kind === "event" || el.kind === "view");
     const providers = [...byRepo.entries()].filter(([, u]) => provides(u.elements)).map(([repo]) => unitId(slice.key, repo));
 
+    const deferredRepos = new Set(places.deferredRepos);
     const ids: string[] = [];
     for (const [repo, unit] of byRepo) {
       const id = unitId(slice.key, repo);
-      ids.push(id);
+      if (!deferredRepos.has(repo)) ids.push(id);
       units.push({
+        ...(deferredRepos.has(repo) ? { deferred: true as const } : {}),
         id,
         kind: "unit",
         partOf: slice.key,
@@ -154,6 +160,8 @@ export function deriveUnits(
       });
     }
     units.push({
+      // Nothing built, nothing to close.
+      ...(ids.length === 0 && byRepo.size > 0 ? { deferred: true as const } : {}),
       id: closingStepId(slice.key),
       kind: "close",
       partOf: slice.key,

@@ -9,6 +9,8 @@ import { NormalizedModel } from "../model/model.js";
 import { RefsResult } from "../model/refs.js";
 import { Diagnostic } from "../model/validate.js";
 import { CodeMap, Place, samePlace } from "./codeMap.js";
+import { dirname } from "node:path";
+import { loadDeclaredRepos } from "../system/systemRepos.js";
 import { loadCodeMap } from "./codeMapValidate.js";
 import { codeRootPlaces } from "./codeRoots.js";
 import { derivePlaces, ModelPlacement, slicePlaces } from "./places.js";
@@ -25,6 +27,9 @@ export type ModelPlaces =
       bySlice: Place[][];
       /** Every place the model's elements live in, each once, in first-appearance order. */
       all: Place[];
+      /** GH #587: the repo ids the governing `system.yaml` marks `deferred: true` (not built
+       *  yet). Their places are still places; their work is not owed. */
+      deferredRepos: string[];
     };
 
 export function loadModelPlaces(modelFile: string, model: NormalizedModel, refs: RefsResult): ModelPlaces {
@@ -36,5 +41,7 @@ export function loadModelPlaces(modelFile: string, model: NormalizedModel, refs:
   const bySlice = model.slices.map((_, i) => slicePlaces(model, refs, placement, i));
   const all: Place[] = [];
   for (const places of bySlice) for (const p of places) if (!all.some((q) => samePlace(p, q))) all.push(p);
-  return { kind: "ok", map: loaded.map, placement, bySlice, all };
+  const declared = loadDeclaredRepos(dirname(modelFile));
+  const deferredRepos = declared.kind === "ok" ? declared.repos.filter((r) => r.deferred).map((r) => r.id) : [];
+  return { kind: "ok", map: loaded.map, placement, bySlice, all, deferredRepos };
 }

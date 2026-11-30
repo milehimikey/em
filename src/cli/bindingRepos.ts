@@ -60,7 +60,10 @@ export function buildBindingRepos(input: {
   const defaultRepo = (sliceKey: string): string | string[] => {
     if (places.kind !== "ok") return SELF_REPO_ID;
     const i = input.refs.sliceKeys.indexOf(sliceKey);
-    const repos = i < 0 ? [] : [...new Set(places.bySlice[i].map((p) => p.repo))];
+    const every = i < 0 ? [] : [...new Set(places.bySlice[i].map((p) => p.repo))];
+    // GH #587: a binding that names no repo is in the slice's one BUILT repository.
+    const built = every.filter((r) => !places.deferredRepos.includes(r));
+    const repos = built.length > 0 ? built : every;
     return repos.length === 1 ? repos[0] : repos.length === 0 ? SELF_REPO_ID : repos;
   };
 

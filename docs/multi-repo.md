@@ -158,18 +158,73 @@ What "works" means for each layout, as the test suite checks it:
 - For models in separate repositories (layout 5), `em system codeowners` and `em system scope`
   read one repository's CODEOWNERS and one repository's diff.
 
+## A repository built later
+
+A release often leaves one repository for later: the phone app after the API, a connector for a
+source that is not in scope yet. The model still has the screens and the elements that live
+there. Say so in `system.yaml`:
+
+```yaml
+repos:
+  shop-service: { remote: "git@github.com:acme/shop-service.git" }
+  shop-app:     { remote: "git@github.com:acme/shop-app.git", deferred: true }
+```
+
+While `shop-app` is deferred (GH #587):
+
+- **The plan** still lists each unit placed there, marked `deferred`. No other unit waits for
+  it, and the slice's closing step waits only for the units that are built.
+- **There is no brief** for a deferred unit unless you ask for it by name
+  (`em engagement brief … --unit shop-app`), and the Ledger keeps no record for it. A slice with
+  one built unit and one deferred unit is recorded on one line, with no `--unit`.
+- **The slice closes.** `em slice mark-implemented` flips the doc when every owed unit has its
+  pull request, and writes the record per repository: `implementedIn: shop-service=<url>`. It
+  also writes `unitsDeferred: shop-app`, the repositories this version left unbuilt. That line is
+  what says a unit is still to build; a repository the code map gains later is not one.
+- **Naming the deferred repository is refused.** `em engagement set --unit shop-app` and
+  `em slice mark-implemented --unit shop-app` both say to remove the mark first. A pull request
+  recorded for it before it was deferred is kept in the record.
+- **A slice whose every repository is deferred** owes nothing: it has no brief, and it cannot be
+  recorded as merged or implemented.
+- **`em query slices`** shows `unitsOutstanding` on each such slice, and `--repo shop-app` lists
+  them for one repository.
+- **Conformance** compares the repositories that are built. `em repos check` does not fail when
+  a deferred repository has no checkout.
+
+When the repository is being built, remove `deferred: true` and open an engagement over the
+slices that have a unit there (`em query slices <model>.em --repo shop-app` lists them, each
+with `unitsOutstanding`). In that engagement's plan:
+
+- the slice is not done, although its doc says `implemented`, and it is not held for that;
+- the units its shipped record names read `merged`, with their links;
+- the unit still to build reads `planned` and is startable;
+- the closing step is due again once that unit merges.
+
+Build the unit from its brief, then record its pull request with
+`em slice mark-implemented <model>.em <key> <url> --unit shop-app`. That adds the repository to
+the slice's shipped record and takes it off `unitsDeferred:`. The slice's version and status do
+not move: it was already implemented. The engagement that first finished the slice stays
+finished; in its plan the late unit reads `deferred` until it is built, then `merged` under its
+own link. The later engagement briefs only the unit still to build.
+
+A slice that is revised before its late unit is built builds every unit in its next version, so
+the late unit is covered by that. Until that version is ratified the slice is not planned;
+`em query slices` keeps showing the unit.
+
+Conformance leaves a deferred repository out even when a recorded revision names it. A binding
+that names a deferred repository is still checked, and fails if there is no checkout: it claims
+a file.
+
+One limit. A slice with **no `public` element** makes a caller wait for its provider, so a `ui`
+in a built repository whose command is in a deferred one cannot start. The plan's pre-flight
+names it (`unit-waits-on-deferred`).
+
 ## Found in the field proof, not settled
 
 The release was run on a real project with one model repository and five code repositories
-(GH #550). Three things came out of it that are how `em` works today and may change. Each has an
+(GH #550). Two things came out of it that are how `em` works today and may change. Each has an
 open issue for a ruling.
 
-- **A slice is all or nothing across its repositories** (GH #587). A slice is `merged` only when
-  every unit is, and its closing step waits for all of them. There is no hold on one unit and no
-  way to mark a repository as built later. If one repository of a slice is not being built yet (a
-  phone app after the API, say), the slice stays open, its bindings file is not written and it is
-  not recorded as implemented until that repository's unit merges. Plan the first engagements
-  from slices with no unit in the later repository.
 - **A translation or processor is placed with what it reads** (GH #586). A connector that reads
   a view owned by another service and records facts in its own context is placed in the view's
   repository, and its command and event in the connector's. That is two units for what is one

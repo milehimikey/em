@@ -33,6 +33,7 @@ import { classifySlicePattern } from "../catalog/classify.js";
 import { loadSliceDocsOnce, joinSliceDocFast } from "../model/sliceDocIndex.js";
 import { computeSliceReadiness, ContractCheckInput } from "../catalog/sliceReadyValidate.js";
 import { readSliceDoc } from "../catalog/readSliceDoc.js";
+import { parseUnitLinks, readUnitsDeferred } from "./markImplemented.js";
 import { extractInvariantIds } from "./coverage.js";
 import { buildModelIndex } from "../model/queryIndex.js";
 import { buildQuerySystem, resolveElement } from "../query/system.js";
@@ -349,11 +350,76 @@ export interface EngagementStatus {
   closable: boolean;
 }
 
-export function buildEngagementStatus(file: string, engagementFile: string, eng: EngagementFile, idx: UnitIndex): EngagementStatus {
+type ModelInput = { file: string; model: NormalizedModel; refs: RefsResult; baseDir: string };
+
+/** GH #587: what a shipped slice's doc records per repository. `links` is its shipped record
+ *  (`implementedIn: <repo>=<url>,…`); `outstanding` are the owed repositories it left for later
+ *  and has not built since. */
+export interface ShippedUnits {
+  links: { repo: string; url: string }[];
+  outstanding: string[];
+}
+
+/**
+ * GH #587: the per-repository record of a slice that is SHIPPED AND CURRENT: `status:
+ * implemented` with `implementedIn: <repo>=<url>,…`. `null` for anything else — not shipped,
+ * shipped as one pull request, or with a next version under way (a draft, reviewed or ratified
+ * next version builds every unit afresh, so the old record says nothing about it).
+ *
+ * `outstanding` comes from the doc alone: `unitsDeferred:` lists the repositories that were
+ * marked `deferred: true` when the slice shipped (`em slice mark-implemented` writes it). A unit
+ * is still to build when its repository is listed there, is owed today (the mark was removed)
+ * and is not in the record. A repository the code map adds after a slice shipped is never one.
+ */
+export function shippedUnitsOf(input: ModelInput, idx: UnitIndex, key: string): ShippedUnits | null {
+  if (!(idx.docShipped.get(key) ?? false) || (idx.docStatus.get(key) ?? "").toLowerCase() !== "implemented") return null;
+  const doc = readSliceDoc(input.baseDir, key);
+  const links = doc ? parseUnitLinks(doc.implementedIn ?? null) : null;
+  if (!doc || links === null) return null;
+  const owed = workUnitsOf(input, idx, key)?.owed ?? [];
+  return { links, outstanding: readUnitsDeferred(doc.raw).filter((r) => owed.includes(r) && !links.some((l) => l.repo === r)) };
+}
+
+/** A shipped slice with a unit still to build, or `null`. */
+export function lateUnitsOf(input: ModelInput, idx: UnitIndex, key: string): ShippedUnits | null {
+  const shipped = shippedUnitsOf(input, idx, key);
+  return shipped !== null && shipped.outstanding.length > 0 ? shipped : null;
+}
+
+/** A one-line entry recorded `merged`: this engagement finished the slice. A unit that was
+ *  deferred when it did belongs to a later engagement. */
+function finishedHere(entry: EngagementSliceEntry): boolean {
+  return entry.state === "merged" && entry.units === undefined;
+}
+
+/** GH #587: an entry with per-unit records, its state re-derived from the units owed TODAY. A
+ *  record for a repository that was deferred (or that the code map dropped) after it was written
+ *  is kept, and no longer holds the slice back. Other entries are returned as they are. */
+export function liveEntryOf(input: ModelInput, idx: UnitIndex, entry: EngagementSliceEntry): EngagementSliceEntry {
+  if (entry.units === undefined) return entry;
+  const owed = workUnitsOf(input, idx, entry.key)?.owed;
+  if (owed === undefined) return entry;
+  const live = entry.units.filter((u) => owed.includes(u.repo));
+  const state = deriveSliceState(live.length > 0 ? live : entry.units);
+  if (state === entry.state) return entry;
+  const { heldBy: _heldBy, ...rest } = entry;
+  return state === "held" ? { ...rest, state, heldBy: "human" } : { ...rest, state };
+}
+
+export function buildEngagementStatus(
+  file: string,
+  engagementFile: string,
+  eng: EngagementFile,
+  idx: UnitIndex,
+  /** GH #587: the entry as it stands today, and whether the slice has a unit still to build. */
+  view: (entry: EngagementSliceEntry) => { entry: EngagementSliceEntry; unitToBuild: boolean } = (entry) => ({ entry, unitToBuild: false }),
+): EngagementStatus {
   const counts = Object.fromEntries(LEDGER_STATES.map((s) => [s, 0])) as Record<LedgerState, number>;
-  const slices = eng.slices.map((e) => {
+  const slices = eng.slices.map((stored) => {
+    const { entry: e, unitToBuild } = view(stored);
     const docStatus = idx.docStatus.get(e.key) ?? null;
-    const { state, stateInferred } = effectiveState(e, idx.docShipped.get(e.key) ?? false, idx.docOpenRevision.get(e.key) ?? false);
+    // GH #587: a shipped slice with a unit still to build is not done.
+    const { state, stateInferred } = effectiveState(e, (idx.docShipped.get(e.key) ?? false) && !unitToBuild, idx.docOpenRevision.get(e.key) ?? false);
     counts[state]++;
     return {
       key: e.key,
@@ -460,7 +526,8 @@ export type PreflightKind =
   | "pr-title-fallback"
   | "context-missing"
   /** GH #536: an element of an engagement slice the code map does not place, so it is in no work unit. */
-  | "element-unplaced";
+  | "element-unplaced"
+  | "unit-waits-on-deferred";
 
 export interface PreflightFinding {
   kind: PreflightKind;
@@ -674,10 +741,17 @@ export function buildEngagementPlan(input: EngagementModelInput, engagementFile:
   const entryOf = new Map(eng.slices.map((e) => [e.key, e]));
 
   const slices: EngagementPlanSlice[] = members.map((key) => {
-    const entry = entryOf.get(key)!;
+    const entry = liveEntryOf(input, idx, entryOf.get(key)!);
     const docStatus = idx.docStatus.get(key) ?? null;
-    const { state, stateInferred } = effectiveState(entry, idx.docShipped.get(key) ?? false, idx.docOpenRevision.get(key) ?? false);
-    const { scoped, ready } = computeSliceReadiness(input.model, input.refs, input.baseDir, key, input.contract, input.allDiagnostics);
+    // GH #587: a shipped slice with a unit still to build (its repository was deferred, and is
+    // being built now) is not done, so its state is not inferred from the doc.
+    const late = finishedHere(entry) ? null : lateUnitsOf(input, idx, key);
+    const { state, stateInferred } = effectiveState(entry, (idx.docShipped.get(key) ?? false) && late === null, idx.docOpenRevision.get(key) ?? false);
+    const readiness = computeSliceReadiness(input.model, input.refs, input.baseDir, key, input.contract, input.allDiagnostics);
+    const scoped = readiness.scoped;
+    // GH #587: a shipped slice is "not ready" only because its doc says `implemented`. With a
+    // unit still to build that is no reason to hold it: the spec it builds from was ratified.
+    const ready = readiness.ready || (late !== null && readiness.blockedBy.every((c) => c === "slice-ready-status-not-ready"));
     const upstreams = inPreds.get(key)!;
     // In-engagement upstreams impose no hold and no base (MIL-280): they only set the level.
     const unmergedOut = [...(preds.get(key) ?? [])].filter((p) => !memberSet.has(p) && !(idx.docShipped.get(p) ?? false));
@@ -750,11 +824,40 @@ export function buildEngagementPlan(input: EngagementModelInput, engagementFile:
     units = derived.units.map((u) => {
       const slice = slices.find((s) => s.key === u.partOf)!;
       const entry = entryOf.get(u.partOf)!;
-      if (u.kind === "close") return { ...u, state: (idx.docShipped.get(u.partOf) ?? false) && !(idx.docOpenRevision.get(u.partOf) ?? false) ? ("merged" as LedgerState) : ("planned" as LedgerState), pr: null };
+      const shippedUnits = shippedUnitsOf(input, idx, u.partOf);
+      const late = shippedUnits !== null && shippedUnits.outstanding.length > 0 ? shippedUnits : null;
+      const done = finishedHere(entry);
+      // GH #587: with a unit still to build, the record is not complete and the step is due
+      // again — in a later engagement, not in the one that already finished the slice.
+      if (u.kind === "close") {
+        const shipped = (idx.docShipped.get(u.partOf) ?? false) && !(idx.docOpenRevision.get(u.partOf) ?? false);
+        return { ...u, state: shipped && (late === null || done) ? ("merged" as LedgerState) : ("planned" as LedgerState), pr: null };
+      }
       const recorded = entry.units?.find((x) => x.repo === u.repo);
       if (recorded) return { ...u, state: recorded.state, pr: recorded.pr };
+      if (shippedUnits !== null) {
+        // Still to build. To the engagement that finished the slice it was a deferred unit.
+        if (shippedUnits.outstanding.includes(u.repo)) return { ...u, ...(done ? { deferred: true as const } : {}), state: "planned" as LedgerState, pr: null };
+        // Named by the shipped record: built and merged, under its own link.
+        const link = shippedUnits.links.find((l) => l.repo === u.repo);
+        if (link) return { ...u, state: "merged" as LedgerState, pr: link.url };
+      }
+      // GH #587: a deferred unit is not what the slice's one-line entry records.
+      if (u.deferred) return { ...u, state: "planned" as LedgerState, pr: null };
       return entry.units ? { ...u, state: "planned" as LedgerState, pr: null } : { ...u, state: slice.state, pr: entry.pr };
     });
+    // GH #587: a unit that waits for a unit in a deferred repository cannot start.
+    const deferredIds = new Set(units.filter((u) => u.deferred).map((u) => u.id));
+    for (const u of units.filter((x) => x.kind === "unit" && !x.deferred)) {
+      const blockedBy = u.dependsOn.filter((d) => deferredIds.has(d));
+      if (blockedBy.length === 0) continue;
+      preflight.push({
+        kind: "unit-waits-on-deferred",
+        subject: u.id,
+        slices: [u.partOf],
+        message: `unit ${u.id} waits for ${blockedBy.join(", ")}, which ${blockedBy.length === 1 ? "is" : "are"} in a repository marked \`deferred: true\` in system.yaml — it cannot start until that repository is built; the slice has no \`public\` element to build against`,
+      });
+    }
     for (const u of derived.unplaced) {
       preflight.push({
         kind: "element-unplaced",
@@ -784,9 +887,9 @@ function describeCycle(remaining: string[], inPreds: Map<string, string[]>): str
 
 /** GH #598: the plan nodes that can start now — still `planned`, on a slice that is not held,
  *  with every node they wait for `merged`. */
-export function startableUnits<U extends { id: string; partOf: string; state?: string; dependsOn: string[] }>(units: readonly U[], heldSlices: ReadonlySet<string>): U[] {
+export function startableUnits<U extends { id: string; partOf: string; state?: string; dependsOn: string[]; deferred?: true }>(units: readonly U[], heldSlices: ReadonlySet<string>): U[] {
   const stateOf = new Map(units.map((u) => [u.id, u.state]));
-  return units.filter((u) => u.state === "planned" && !heldSlices.has(u.partOf) && u.dependsOn.every((d) => stateOf.get(d) === "merged"));
+  return units.filter((u) => u.state === "planned" && !u.deferred && !heldSlices.has(u.partOf) && u.dependsOn.every((d) => stateOf.get(d) === "merged"));
 }
 
 export function formatEngagementPlanText(p: EngagementPlan): string {
@@ -802,10 +905,12 @@ export function formatEngagementPlanText(p: EngagementPlan): string {
       // GH #536: the slice's work units (one per repository its code is in), then its closing step.
       for (const u of (p.units ?? []).filter((x) => x.partOf === s.key)) {
         const after = u.dependsOn.length > 0 ? ` · after ${u.dependsOn.join(", ")}` : "";
+        // GH #587: not owed — the repository is marked `deferred: true` in system.yaml.
+        const deferred = u.deferred ? (u.kind === "close" ? " · deferred: every unit of the slice is" : " · deferred: this repository is not built yet") : "";
         lines.push(
           u.kind === "close"
-            ? `    ${u.id} — closing step in the model's repository, ${u.branch}${after}`
-            : `    ${u.id} — ${u.roots.map((r) => (r === "" ? u.repo : `${u.repo}:${r}`)).join(", ")} · ${u.elements.length} element${u.elements.length === 1 ? "" : "s"}${after}`,
+            ? `    ${u.id} — closing step in the model's repository, ${u.branch}${after}${deferred}`
+            : `    ${u.id} — ${u.roots.map((r) => (r === "" ? u.repo : `${u.repo}:${r}`)).join(", ")} · ${u.elements.length} element${u.elements.length === 1 ? "" : "s"}${after}${deferred}`,
         );
       }
     }
@@ -867,7 +972,10 @@ export function engagementStatusFor(input: { file: string; model: NormalizedMode
   const idx = buildUnitIndex(input.model, input.refs, input.baseDir);
   const missing = missingKeys(loaded.file, idx);
   if (missing.length > 0) return { ok: false, message: missingMessage(slug, missing) };
-  return { ok: true, status: buildEngagementStatus(input.file, loaded.path, loaded.file, idx) };
+  return { ok: true, status: buildEngagementStatus(input.file, loaded.path, loaded.file, idx, (stored) => {
+      const entry = liveEntryOf(input, idx, stored);
+      return { entry, unitToBuild: !finishedHere(entry) && lateUnitsOf(input, idx, entry.key) !== null };
+    }) };
 }
 
 export function missingMessage(slug: string, missing: string[]): string {
@@ -966,13 +1074,21 @@ export interface SetOptions {
 }
 
 /** GH #537: the repo ids of a slice's work units, from the code map, in the plan's order; `null`
- *  when the model has no code map (every slice is then one unit, and there is no `--unit`). */
-export function workUnitReposOf(input: { file: string; model: NormalizedModel; refs: RefsResult }, idx: UnitIndex, key: string): string[] | null {
+ *  when the model has no code map (every slice is then one unit, and there is no `--unit`).
+ *  GH #587: `owed` are the units to build now; `deferred` are in a repository `system.yaml`
+ *  marks `deferred: true`, which the Ledger does not record and a slice closes without. */
+export function workUnitsOf(input: { file: string; model: NormalizedModel; refs: RefsResult }, idx: UnitIndex, key: string): { owed: string[]; deferred: string[] } | null {
   const places = loadModelPlaces(input.file, input.model, input.refs);
   if (places.kind !== "ok") return null;
   const elementsOf = (k: string): Element[] => input.model.elements.filter((el) => unitOfElement(input.model, idx, el.id) === k);
   const { units } = deriveUnits(input.model, input.refs, input.file, places, [{ key, level: 0, branch: "", base: "", prTitle: "" }], elementsOf);
-  return units.filter((u) => u.kind === "unit").map((u) => u.repo);
+  const work = units.filter((u) => u.kind === "unit");
+  return { owed: work.filter((u) => !u.deferred).map((u) => u.repo), deferred: work.filter((u) => u.deferred).map((u) => u.repo) };
+}
+
+/** The repo ids of the work units a slice owes now (see `workUnitsOf`). */
+export function workUnitReposOf(input: { file: string; model: NormalizedModel; refs: RefsResult }, idx: UnitIndex, key: string): string[] | null {
+  return workUnitsOf(input, idx, key)?.owed ?? null;
 }
 
 export type SetResult = { ok: true; changed: boolean; text: string; entry: EngagementSliceEntry } | { ok: false; message: string };
@@ -1005,9 +1121,14 @@ export function applyEngagementSet(
     if (repos === null && !recordedRepos.includes(opts.unit)) {
       return { ok: false, message: `--unit ${opts.unit}: the model has no code-map.yaml, so slice "${opts.key}" is one unit — drop --unit` };
     }
+    if (repos !== null && workUnitsOf(input, idx, opts.key)?.deferred.includes(opts.unit)) {
+      return { ok: false, message: `--unit ${opts.unit}: repo "${opts.unit}" is marked \`deferred: true\` in system.yaml, so slice "${opts.key}" owes no unit there — remove the mark when that repository is being built` };
+    }
     if (repos !== null && !repos.includes(opts.unit) && !recordedRepos.includes(opts.unit)) {
       return { ok: false, message: `--unit ${opts.unit}: slice "${opts.key}" has no work unit in repo "${opts.unit}" — its units are in: ${repos.join(", ") || "(none: its elements are unplaced)"}` };
     }
+  } else if (!multi && repos !== null && repos.length === 0 && (workUnitsOf(input, idx, opts.key)?.deferred.length ?? 0) > 0) {
+    return { ok: false, message: `slice "${opts.key}" owes no work unit: every repository its code is in is marked \`deferred: true\` in system.yaml — there is nothing to record` };
   } else if (multi || current.units) {
     const names = current.units?.map((u) => u.repo) ?? repos ?? [];
     return { ok: false, message: `slice "${opts.key}" has ${names.length} work units (${names.join(", ")}) — record each with --unit <repo>; the slice's state follows from them` };
@@ -1017,20 +1138,26 @@ export function applyEngagementSet(
     // Every unit the code map gives the slice has a record; one the map no longer gives it is kept.
     const now = repos ?? [];
     const units: EngagementUnitEntry[] = [
-      ...now.map((r) => recorded.get(r) ?? { repo: r, state: "planned" as LedgerState, branch: null, base: null, pr: null }),
+      // GH #587: a unit the shipped record already names starts out merged, with its link.
+      ...now.map((r) => {
+        const shippedLink = shippedUnitsOf(input, idx, opts.key)?.links.find((l) => l.repo === r);
+        return recorded.get(r) ?? (shippedLink ? { repo: r, state: "merged" as LedgerState, branch: null, base: null, pr: shippedLink.url } : { repo: r, state: "planned" as LedgerState, branch: null, base: null, pr: null });
+      }),
       ...(current.units ?? []).filter((u) => !now.includes(u.repo)),
     ];
     const i = units.findIndex((u) => u.repo === opts.unit);
     const before = units[i];
     const after: EngagementUnitEntry = { repo: before.repo, state: opts.state, branch: opts.branch ?? before.branch, base: opts.base ?? before.base, pr: opts.pr ?? before.pr };
-    const unchanged = current.units !== undefined && JSON.stringify(after) === JSON.stringify(before);
-    if (before.state === "merged" && !unchanged) return { ok: false, message: `unit "${opts.key}@${opts.unit}" is merged — merged is terminal` };
-    if (unchanged) return { ok: true, changed: false, text, entry: current };
+    const sameUnit = JSON.stringify(after) === JSON.stringify(before);
+    if (before.state === "merged" && !sameUnit) return { ok: false, message: `unit "${opts.key}@${opts.unit}" is merged — merged is terminal` };
     units[i] = after;
     // The slice follows the units the code map gives it TODAY. A record for a repo the map no
-    // longer places the slice in is kept as history, but cannot hold the slice back.
+    // longer places the slice in, or one that was deferred since, is kept as history but cannot
+    // hold the slice back.
     const live = units.filter((u) => now.includes(u.repo));
     const state = deriveSliceState(live.length > 0 ? live : units);
+    // Nothing to write only when the unit AND the slice's derived state are what is recorded.
+    if (current.units !== undefined && sameUnit && state === current.state) return { ok: true, changed: false, text, entry: current };
     next = { key: current.key, state, branch: current.branch, base: current.base, pr: current.pr, units };
     if (state === "held") next.heldBy = "human";
     raiseVersion = true;

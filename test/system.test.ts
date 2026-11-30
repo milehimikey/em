@@ -116,8 +116,8 @@ describe("parseManifest: repos (schema 2.1, GH #526)", () => {
     if (!r.ok) return;
     expect(r.manifest.systemSchemaVersion).toBe("2.1");
     expect(r.manifest.repos).toEqual([
-      { id: "storefront-web", remote: "git@github.com:acme/storefront-web.git", line: 6 },
-      { id: "Checkout.Svc_2", remote: "https://github.com/acme/checkout-svc.git", line: 7 },
+      { id: "storefront-web", remote: "git@github.com:acme/storefront-web.git", deferred: false, line: 6 },
+      { id: "Checkout.Svc_2", remote: "https://github.com/acme/checkout-svc.git", deferred: false, line: 7 },
     ]);
     expect(r.manifest.models.map((m) => m.key)).toEqual(["checkout"]);
   });

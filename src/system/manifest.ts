@@ -71,6 +71,9 @@ export interface ManifestRepo {
   /** The repository's remote, as written — a clone URL or SCP-style address. Recorded, never
    *  fetched: em does not clone, pull or push. */
   remote: string;
+  /** GH #587: `deferred: true` — the repository is not being built yet. Work units placed in it
+   *  are planned as deferred: no brief, no Ledger record, and a slice closes without them. */
+  deferred: boolean;
   /** 1-based line of the repo's entry in the manifest, for diagnostics. */
   line: number;
 }
@@ -106,7 +109,7 @@ export type ParseManifestResult =
 
 const TOP_KEYS_V2 = new Set(["systemSchemaVersion", "name", "models"]);
 const TOP_KEYS_V2_1 = new Set(["systemSchemaVersion", "name", "models", "repos"]);
-const REPO_KEYS = new Set(["remote"]);
+const REPO_KEYS = new Set(["remote", "deferred"]);
 const MODEL_KEYS_V2 = new Set(["source"]);
 const TOP_KEYS_V1 = new Set(["systemSchemaVersion", "name", "models", "seams"]);
 const MODEL_KEYS_V1 = new Set(["source", "owner"]);
@@ -322,7 +325,13 @@ export function parseManifest(text: string): ParseManifestResult {
           invalid(`repo "${id}": \`remote\` must be a non-empty string with no whitespace (a clone URL or \`git@host:owner/repo.git\`)`, line);
           continue;
         }
-        repos.push({ id, remote: remote.trim(), line: line ?? 1 });
+        const deferredNode = entry.get("deferred", true) as Node | undefined;
+        const deferredValue = deferredNode === undefined ? false : isScalar(deferredNode) ? deferredNode.value : null;
+        if (typeof deferredValue !== "boolean") {
+          invalid(`repo "${id}": \`deferred\` must be true or false (true: the repository is not being built yet)`, line);
+          continue;
+        }
+        repos.push({ id, remote: remote.trim(), deferred: deferredValue, line: line ?? 1 });
       }
     }
   }

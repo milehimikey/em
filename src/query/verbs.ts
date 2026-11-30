@@ -19,6 +19,9 @@
 
 import { loadModelPlaces } from "../codemap/modelPlaces.js";
 import { Place } from "../codemap/codeMap.js";
+import { parseUnitLinks, readUnitsDeferred } from "../cli/markImplemented.js";
+import { readSliceDoc } from "../catalog/readSliceDoc.js";
+import { dirname } from "node:path";
 import { Element } from "../model/model.js";
 import { IndexEdge, InvariantIndexEntry } from "../model/queryIndex.js";
 import { QuerySystem, QueryModelEntry, resolveElement, qualifyRef } from "./system.js";
@@ -194,6 +197,10 @@ export interface SliceQueryEntry {
   /** GH #529 (query schema 1.4): the places this slice's elements live in. Present only when
    *  the slice's model has a code map. */
   places?: Place[];
+  /** GH #587: repo ids the slice's doc lists under `unitsDeferred:` (left unbuilt when it
+   *  shipped, because the repository was deferred) that its shipped record still does not name.
+   *  Present only when there is at least one. */
+  unitsOutstanding?: string[];
 }
 
 export interface SliceFilters {
@@ -248,6 +255,15 @@ export function querySlices(system: QuerySystem, filters: SliceFilters): VerbRes
       const places = modelPlaces.kind === "ok" ? modelPlaces.bySlice[i] : null;
       if (filters.repo !== undefined && !(places ?? []).some((p) => p.repo === filters.repo)) return;
 
+      // GH #587: the repositories the doc says were left unbuilt when the slice shipped
+      // (`unitsDeferred:`), less the ones its shipped record names since. Whatever the doc's
+      // status: a slice that opened its next draft at the merge still has the unit to build.
+      // Read only for a model with a code map: without one there are no units to leave.
+      const sliceDoc = places === null ? null : readSliceDoc(dirname(entry.file), key);
+      const left = sliceDoc ? readUnitsDeferred(sliceDoc.raw) : [];
+      const links = left.length === 0 ? null : parseUnitLinks(sliceDoc?.implementedIn ?? null);
+      const outstanding = links === null || places === null ? [] : left.filter((r) => places.some((p) => p.repo === r) && !links.some((l) => l.repo === r));
+
       results.push({
         ref: qualifyRef(system, entry.modelKey, key),
         name: slice.name,
@@ -259,6 +275,7 @@ export function querySlices(system: QuerySystem, filters: SliceFilters): VerbRes
         contexts,
         tags,
         ...(places === null ? {} : { places: places.map((p) => ({ repo: p.repo, root: p.root })) }),
+        ...(outstanding.length === 0 ? {} : { unitsOutstanding: outstanding }),
       });
     });
   }

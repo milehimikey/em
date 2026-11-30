@@ -36,7 +36,7 @@ import { NormalizedModel } from "../model/model.js";
 import { RefsResult } from "../model/refs.js";
 import { continuationOf } from "../model/continuation.js";
 import { resolveSliceDocJoin } from "../catalog/docJoin.js";
-import { fieldLineRegex, locateFrontmatterInner, normalizeFieldValue } from "./frontmatterSurgery.js";
+import { fieldLineRegex, fieldLineWithEolRegex, insertLineAfterField, locateFrontmatterInner, normalizeFieldValue, replaceFieldValue } from "./frontmatterSurgery.js";
 import { openNextDraft } from "./revise.js";
 import { clearQueue, readQueue } from "./defer.js";
 import { QueuedItem } from "../catalog/deferQueue.js";
@@ -156,7 +156,8 @@ export function applyImplementedFrontmatter(raw: string, prUrl: string, shippedO
   // `ready-to-implement` doc over a shipped record is the NEXT version's merge — it falls through
   // to the ordinary flip below, which replaces the link and the record.
   if (hasShippedRecord && currentImplementedIn !== null && currentStatus !== RATIFIED_STATUS) {
-    if (currentImplementedIn === trimmedUrl) {
+    // GH #587: the record may be per repository (`<repo>=<url>`); the same URL is still the no-op.
+    if (currentImplementedIn === trimmedUrl || (parseUnitLinks(currentImplementedIn) ?? []).some((l) => l.url === trimmedUrl)) {
       return { ok: true, content: raw, changed: false }; // idempotent no-op
     }
     const nextVersionNote =
@@ -248,6 +249,40 @@ export function formatUnitLinks(links: readonly { repo: string; url: string }[])
  *  recorded as shipped on last version's links. Removed by the call that completes the set. */
 export const PENDING_KEY = "implementedInPending";
 
+/** GH #587: the frontmatter key that names the repositories a shipped slice left unbuilt because
+ *  `system.yaml` marked them `deferred: true` when it shipped. Written at the flip, shortened as
+ *  each of those units is built later, and dropped when none is left. It is the record that a
+ *  unit is still to build: a repository the code map adds afterwards is never listed here. */
+export const DEFERRED_KEY = "unitsDeferred";
+
+/** The repo ids a slice doc's `unitsDeferred:` lists; `[]` when it has none. */
+export function readUnitsDeferred(raw: string): string[] {
+  const range = locateFrontmatterInner(raw);
+  if (!range) return [];
+  const m = fieldLineRegex(DEFERRED_KEY).exec(raw.slice(range.innerStart, range.innerEnd));
+  const value = m ? normalizeFieldValue(m[2]) : null;
+  if (value === null) return [];
+  // Tolerant of a hand edit: a trailing comment, a flow list, a repeated id.
+  const ids = value.replace(/\s+#.*$/, "").replace(/^\[|\]$/g, "").split(",").map((r) => r.trim().replace(/^["']|["']$/g, "")).filter((r) => isRepoId(r));
+  return [...new Set(ids)];
+}
+
+/** Set `unitsDeferred:` to `repos` (after `implementedIn:`), or remove the line when empty. */
+function writeUnitsDeferred(raw: string, repos: readonly string[]): string {
+  const range = locateFrontmatterInner(raw);
+  if (!range) return raw;
+  const inner = raw.slice(range.innerStart, range.innerEnd);
+  const m = fieldLineWithEolRegex(DEFERRED_KEY).exec(inner);
+  const value = [...repos].sort().join(",");
+  if (m) {
+    const at = range.innerStart + m.index;
+    if (repos.length === 0) return raw.slice(0, at) + raw.slice(at + m[0].length);
+    return replaceFieldValue(raw, DEFERRED_KEY, value) ?? raw;
+  }
+  if (repos.length === 0) return raw;
+  return insertLineAfterField(raw, "implementedIn", `${DEFERRED_KEY}: ${value}`) ?? raw;
+}
+
 export type ApplyUnitResult =
   | { ok: true; content: string; changed: boolean; /** every unit of the slice now has its URL, and the doc is flipped */ complete: boolean; waiting: string[] }
   | { ok: false; message: string };
@@ -258,7 +293,15 @@ export type ApplyUnitResult =
  * completes the set. Idempotent on the same URL; refuses a different URL for a unit already
  * recorded, the same rule a one-unit slice holds for its single link.
  */
-export function applyUnitImplemented(raw: string, repo: string, prUrl: string, allRepos: readonly string[], shippedOn: string | null = null): ApplyUnitResult {
+export function applyUnitImplemented(
+  raw: string,
+  repo: string,
+  prUrl: string,
+  allRepos: readonly string[],
+  shippedOn: string | null = null,
+  /** GH #587: the slice's repositories that `system.yaml` marks `deferred: true` today. */
+  deferredRepos: readonly string[] = [],
+): ApplyUnitResult {
   const url = prUrl.trim();
   if (!url) return { ok: false, message: "a PR URL is required" };
   if (/[\x00-\x1f\x7f\x20,]/.test(url)) return { ok: false, message: "PR URL must not contain control characters, whitespace or a comma" };
@@ -272,7 +315,8 @@ export function applyUnitImplemented(raw: string, repo: string, prUrl: string, a
   const shipped = parseUnitLinks(implMatch ? normalizeFieldValue(implMatch[2]) : null) ?? [];
   const pendingMatch = fieldLineRegex(PENDING_KEY).exec(inner);
   // Units of an earlier code map are not this version's record.
-  const pending = (parseUnitLinks(pendingMatch ? normalizeFieldValue(pendingMatch[2]) : null) ?? []).filter((l) => allRepos.includes(l.repo));
+  // GH #587: a link recorded for a repository that was deferred afterwards is still a link.
+  const pending = (parseUnitLinks(pendingMatch ? normalizeFieldValue(pendingMatch[2]) : null) ?? []).filter((l) => allRepos.includes(l.repo) || deferredRepos.includes(l.repo));
   const waitingAfter = (links: readonly { repo: string }[]): string[] => allRepos.filter((r) => !links.some((l) => l.repo === r));
 
   if (status !== RATIFIED_STATUS) {
@@ -280,6 +324,18 @@ export function applyUnitImplemented(raw: string, repo: string, prUrl: string, a
     // re-run; anything else goes through the ordinary path so its refusals speak.
     if (shipped.find((l) => l.repo === repo)?.url === url) {
       return { ok: true, content: raw, changed: false, complete: waitingAfter(shipped).length === 0, waiting: waitingAfter(shipped) };
+    }
+    // GH #587: a slice that closed while one of its repositories was deferred. Its shipped record
+    // names the units that were built; a unit built later is added to it. Nothing else moves:
+    // the slice is already implemented, at the version it shipped.
+    // Only a unit the doc itself lists under `unitsDeferred:` — a repository the code map gained
+    // after the slice shipped is not a unit left for later, and is refused as it always was.
+    const leftForLater = readUnitsDeferred(raw);
+    if (status === IMPLEMENTED_STATUS && implMatch && shipped.length > 0 && !shipped.some((l) => l.repo === repo) && allRepos.includes(repo) && leftForLater.includes(repo)) {
+      const links = [...shipped, { repo, url }];
+      const updated = inner.slice(0, implMatch.index) + `${implMatch[1]}${formatUnitLinks(links)}` + inner.slice(implMatch.index + implMatch[0].length);
+      const content = writeUnitsDeferred(raw.slice(0, range.innerStart) + updated + raw.slice(range.innerEnd), leftForLater.filter((r) => r !== repo));
+      return { ok: true, content, changed: true, complete: waitingAfter(links).length === 0, waiting: waitingAfter(links) };
     }
     const through = applyImplementedFrontmatter(raw, formatUnitLinks([...shipped.filter((l) => l.repo !== repo), { repo, url }]), shippedOn);
     return through.ok ? { ...through, complete: true, waiting: [] } : through;
@@ -301,7 +357,10 @@ export function applyUnitImplemented(raw: string, repo: string, prUrl: string, a
       withoutPending = inner.slice(0, pendingMatch.index) + inner.slice(end + eolAfter(end).length);
     }
     const flipped = applyImplementedFrontmatter(raw.slice(0, range.innerStart) + withoutPending + raw.slice(range.innerEnd), formatUnitLinks(next), shippedOn);
-    return flipped.ok ? { ...flipped, complete: true, waiting: [] } : flipped;
+    if (!flipped.ok) return flipped;
+    // GH #587: the repositories this version leaves unbuilt, on the doc itself.
+    const leftUnbuilt = deferredRepos.filter((r) => !next.some((l) => l.repo === r));
+    return { ...flipped, content: writeUnitsDeferred(flipped.content, leftUnbuilt), complete: true, waiting: [] };
   }
   const value = formatUnitLinks(next);
   if (mine) return { ok: true, content: raw, changed: false, complete: false, waiting };
@@ -351,7 +410,7 @@ export function runMarkImplemented(
   shippedOn: string | null = null,
   /** GH #539: record this URL for one work unit — the unit's repo, and every repo the slice has
    *  a work unit in. Absent: the slice is one pull request, as always. */
-  unit?: { repo: string; all: readonly string[] },
+  unit?: { repo: string; all: readonly string[]; /** GH #587: the slice's deferred repositories. */ deferred?: readonly string[] },
 ): RunMarkImplementedResult {
   const sliceIndex = refs.sliceKeys.indexOf(sliceKey);
   if (sliceIndex === -1) {
@@ -398,7 +457,7 @@ export function runMarkImplemented(
   const absPath = docAbsPath(baseDir, doc.path); // GH #421: the doc may sit in a storyline folder
   const raw = readFileSync(absPath, "utf8");
   if (unit !== undefined) {
-    const u = applyUnitImplemented(raw, unit.repo, prUrl, unit.all, shippedOn);
+    const u = applyUnitImplemented(raw, unit.repo, prUrl, unit.all, shippedOn, unit.deferred ?? []);
     if (!u.ok) return { ok: false, message: `${doc.path}: ${u.message}` };
     // What the doc now records for this version: the shipped list once complete, else the pending one.
     const implementedIn = normalizeFieldValue(fieldLineRegex(u.complete ? "implementedIn" : PENDING_KEY).exec(u.content)?.[2] ?? "") ?? "";
@@ -412,11 +471,13 @@ export function runMarkImplemented(
     if (flipped.openedDraft && flipped.openedDraft.injected > 0) clearQueue(baseDir, sliceKey, flipped.openedDraft.version);
     return { ok: true, path: doc.path, changed: true, openedDraft: flipped.openedDraft, complete: true, waiting: [], implementedIn };
   }
-  const result = applyImplementedFrontmatter(raw, prUrl, shippedOn);
-  if (!result.ok) {
-    return { ok: false, message: `${doc.path}: ${result.message}` };
+  const applied = applyImplementedFrontmatter(raw, prUrl, shippedOn);
+  if (!applied.ok) {
+    return { ok: false, message: `${doc.path}: ${applied.message}` };
   }
-  if (!result.changed) return { ok: true, path: doc.path, changed: false, openedDraft: null };
+  if (!applied.changed) return { ok: true, path: doc.path, changed: false, openedDraft: null };
+  // GH #587: shipped as one pull request, so this version leaves no unit for later.
+  const result = { ...applied, content: writeUnitsDeferred(applied.content, []) };
 
   // MIL-283: the shipped version is recorded; if the ratified doc deferred any question to the
   // NEXT version, that version is known work — open it as a `draft` right now so the deferred
