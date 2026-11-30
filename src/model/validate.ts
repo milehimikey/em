@@ -230,7 +230,10 @@ export function validate(model: NormalizedModel, grid: Grid, refs: RefsResult): 
     // A read model must derive from at least one event.
     for (const view of views) {
       const hasFrom = (view.from ?? []).length > 0;
-      if (!hasFrom && events.length === 0) {
+      // GH #597: a bare `view X again` says a later screen reads a view that is already fed. Its
+      // sources are the union across the view's instances, so it is not a view with no source.
+      const fedElsewhere = view.again === true && viewSourceNames(model, view).length > 0;
+      if (!hasFrom && events.length === 0 && !fedElsewhere) {
         pushDiag(diags, "view-no-source", {
           message:
             `read model "${view.name}" has no source event ` +

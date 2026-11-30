@@ -183,6 +183,9 @@ View is `event → read model → ui`. A slice holding only part of one is unfin
   fact nothing projects. It counts as read when a `view` names it in `from`, when a `view` with
   no `from` sits in its slice, or when an explicit `arrow` points from it to a read model. Any
   instance of a repeated read model counts, so `view X again from "Event"` satisfies it.
+  The other way round, a bare `view X again` (no `from`, in a slice with no event) is not a view
+  with no source when another instance of `X` has one: it says a later screen reads a view that
+  is already fed, and `view-no-source` stays quiet (GH #597).
   **Shared events (one event recorded by several commands) are checked per recording site:** each
   site needs a reader at or after it — a `view` (an `again` instance counts) whose `from` names
   the event, a `loops-to`, or an explicit `arrow` to a read model — so a site placed after every
