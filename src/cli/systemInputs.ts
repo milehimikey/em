@@ -28,6 +28,7 @@ import { makeDiag } from "../model/rules.js";
 import { computeModelKeys } from "../model/qualifiedRef.js";
 import type { NormalizedModel } from "../model/model.js";
 import { walkDir } from "../util/walkDir.js";
+import { storylineModelFiles } from "../catalog/docLocate.js";
 import { GitRunner, realGit } from "./diff-inputs.js";
 import { parseManifest, SystemManifest } from "../system/manifest.js";
 import { SystemDiagnostic, SystemDiscovery, SystemExportDoc, SystemModelInput, verifySystem } from "../system/verify.js";
@@ -192,13 +193,26 @@ export function discoverModelFiles(startDir: string, runGit: GitRunner = realGit
         .split("\0")
         .filter((f) => f !== "" && keep(f) && existsSync(join(topDir, f)))
         .sort();
-      return { root, files };
+      return { root, files: dropStorylineFiles(topDir, files) };
     }
   }
   const files = walkDir(startDir, { skipDir: (name) => name === "node_modules" || name === ".git" })
     .filter(keep)
     .map((f) => f.split(sep).join("/"));
-  return { root: startDir, files };
+  return { root: startDir, files: dropStorylineFiles(startDir, files) };
+}
+
+/** GH #593: a storyline model file (`<storyline>/<storyline>.em`, GH #421) is part of the root
+ *  model beside its folder, not a model of its own. Drop every discovered file that is one: a
+ *  `.em` one directory below another discovered `.em`, opening with a `storyline "…"` header. */
+function dropStorylineFiles(baseDir: string, files: string[]): string[] {
+  const posixDir = (f: string) => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "");
+  const rootDirs = new Set(files.map(posixDir));
+  const parts = new Set<string>();
+  for (const dir of rootDirs) {
+    for (const part of storylineModelFiles(join(baseDir, dir))) parts.add(dir === "" ? part : `${dir}/${part}`);
+  }
+  return files.filter((f) => !parts.has(f));
 }
 
 export type LoadedSource = { sourceKind: "em" | "export"; doc: SystemExportDoc; model?: NormalizedModel } | { error: string };

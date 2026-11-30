@@ -977,6 +977,42 @@ describe("discovery — no manifest (MIL-235, R4)", () => {
     }
   });
 
+  it("a storyline model file is part of its root model, not a model of its own (GH #593)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "em-discover-"));
+    try {
+      mkdirSync(join(dir, "shop", "ordering"), { recursive: true });
+      mkdirSync(join(dir, "shop", "notes"), { recursive: true });
+      // The root opens with a bare storyline declaration too: it is kept, its parts are not.
+      writeFileSync(join(dir, "shop", "shop.em"), 'storyline "Ordering"\n');
+      writeFileSync(
+        join(dir, "shop", "ordering", "ordering.em"),
+        'storyline "Ordering"\n\nslice "Place Order" {\n  ui Checkout @Customer\n  command Place Order\n  event Order Placed\n}\n',
+      );
+      // A `.em` below a model that is not a storyline file stays a model.
+      writeFileSync(join(dir, "shop", "notes", "notes.em"), 'model "Notes"\n');
+      const inGit = spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).status === 0;
+      if (inGit) return;
+      expect(discoverModelFiles(dir)).toEqual({ root: dir, files: ["shop/notes/notes.em", "shop/shop.em"] });
+      const repo = makeMultiModelRepo({ manifest: false });
+      try {
+        mkdirSync(join(repo.dir, "models", "checkout", "ordering"), { recursive: true });
+        writeFileSync(
+          join(repo.dir, "models", "checkout", "ordering", "ordering.em"),
+          'storyline "Ordering"\n\nslice "Place Order" {\n  ui Checkout @Customer\n  command Place Order\n  event Order Placed\n}\n',
+        );
+        repo.git("add", "-A");
+        repo.git("commit", "-q", "-m", "a storyline file");
+        expect(discoverModelFiles(repo.dir).files).toEqual(["models/checkout/checkout.em", "models/fulfillment/fulfillment.em"]);
+        const sys = loadSystem(repo.dir);
+        expect(sys.ok).toBe(true);
+      } finally {
+        repo.cleanup();
+      }
+    } finally {
+      rmTemp(dir);
+    }
+  });
+
   it("loadSystem(<dir>) uses the directory's system.yaml when present, else discovers — both find the example's two models", () => {
     const withManifest = makeMultiModelRepo();
     const without = makeMultiModelRepo({ manifest: false });
