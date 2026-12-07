@@ -64,6 +64,7 @@ affected lines written by hand.
 <!-- GENERATED:usage-categories-warnings:start -- run `npm run docs:generate` to refresh, do not hand-edit -->
 | Category |
 |---|
+| code map persona unmapped |
 | code spans seam |
 | colliding slice doc path across models |
 | command carries second intent |

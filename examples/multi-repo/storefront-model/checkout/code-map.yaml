@@ -5,9 +5,12 @@ codeMapSchemaVersion: "1.0"
 # Everything no other rule places: the checkout service.
 default:  { repo: checkout-svc, root: src/orders }
 
-# A `ui` routes by its persona: the customer's screens are in the web app.
+# A `ui` routes by its persona: the customer's screens are in the web app. The staff screens are
+# served by the checkout service, and the map says so: a persona left out would fall to the
+# default with a warning (`code-map-persona-unmapped`).
 personas:
   Customer: { repo: storefront-web, root: src/checkout }
+  Staff:    { repo: checkout-svc, root: src/orders }
 
 # Everything else routes by context: the Payments context is its own service.
 contexts:

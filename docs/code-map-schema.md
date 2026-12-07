@@ -143,6 +143,7 @@ a model with no `code-map.yaml`
 | `code-map-invalid` | The file is not valid YAML, or its shape is wrong |
 | `code-map-unknown-repo` | A place names a repo id that is neither `self` nor declared under `repos:` in the governing `system.yaml` (reported once per id) |
 | `code-map-unknown-persona` | A `personas:` key is not a persona of the model |
+| `code-map-persona-unmapped` (warning) | The map has a `personas:` section and a persona used by a `ui` has no entry in it, so its `ui` elements fall to the default place. An entry for the persona settles it, whichever place it names |
 | `code-map-unknown-context` | A `contexts:` key is not a context of the model |
 | `code-map-unknown-element` | An `elements:` key is not an element ref of the model |
 | `code-map-element-unplaced` | An element has no place: no rule covers it and there is neither a `default:` nor a `Code roots:` bullet, or the contexts it borrows route to different places |
