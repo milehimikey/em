@@ -1734,7 +1734,7 @@ slice
         }
         console.log(
           result.changed
-            ? `deferred: ${result.path} (issue "${result.issue}" → ${opts.until}; issue clause removed from ${file}:${result.modelLine})${deferSignedNote(result)}`
+            ? `deferred: ${result.path} (issue "${result.issue}" → ${opts.until}; issue clause removed from ${result.storylineFile ? relative(process.cwd(), result.storylineFile) || result.storylineFile : file}:${result.modelLine})${deferSignedNote(result)}`
             : `already deferred (no-op): ${result.path}`,
         );
         return;

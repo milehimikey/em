@@ -38,13 +38,14 @@
 // `ratified-hash-scope` step moves leftovers into their docs. `draft`/`reviewed` docs behave
 // exactly as before: the positional form rewrites an existing `- [ ]` item, never appends.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { NormalizedModel } from "../model/model.js";
 import { RefsResult } from "../model/refs.js";
 import { continuationOf } from "../model/continuation.js";
 import { resolveSliceDocJoin } from "../catalog/docJoin.js";
 import { decodeQuoted, matchQuote } from "../parser/lexer.js";
-import { compile } from "../pipeline.js";
+import { compileModelText } from "../pipeline.js";
+import { diskReader } from "../model/loadModel.js";
 import { STATE_FILE_NAME } from "./stateFile.js";
 import { fieldLineRegex, locateFrontmatterInner, normalizeFieldValue, replaceFieldValue } from "./frontmatterSurgery.js";
 import { QueuedItem, parseQueuedBullet, queuedItems } from "../catalog/deferQueue.js";
@@ -467,6 +468,9 @@ export interface IssueCandidate {
   /** The element's declaration line in the `.em` (1-based) — where the clause search starts. */
   line: number;
   issue: string;
+  /** GH #608: the storyline model file the element is declared in (posix, relative to the root
+   *  model's directory), which is the file `line` counts in; absent for an element in the root. */
+  file?: string;
 }
 
 /** Open issues on the slice's own elements whose text contains `text` (case-sensitive substring,
@@ -475,11 +479,11 @@ export interface IssueCandidate {
 export function findIssueCandidates(model: NormalizedModel, sliceIndex: number, text: string): IssueCandidate[] {
   return model.elements
     .filter((el) => el.sliceIndex === sliceIndex && el.issue !== undefined && el.issue.includes(text))
-    .map((el) => ({ kind: el.kind, name: el.name, line: el.line, issue: el.issue! }));
+    .map((el) => ({ kind: el.kind, name: el.name, line: el.line, issue: el.issue!, ...(el.file ? { file: el.file } : {}) }));
 }
 
 export function formatIssueCandidate(c: IssueCandidate): string {
-  return `${c.kind} "${c.name}" :${c.line} issue "${c.issue}"`;
+  return `${c.kind} "${c.name}" ${c.file ?? ""}:${c.line} issue "${c.issue}"`;
 }
 
 export type RemoveIssueResult =
@@ -657,13 +661,14 @@ export function runDefer(
 }
 
 export type RunDeferFromIssueResult =
-  | { ok: true; path: string; changed: boolean; issue: string; modelLine: number | null; signed: boolean; restamped: boolean }
+  | { ok: true; path: string; changed: boolean; issue: string; modelLine: number | null; /** GH #608: the storyline model file the clause was removed from (absolute); absent for the root. */ storylineFile?: string; signed: boolean; restamped: boolean }
   | { ok: false; message: string };
 
 /**
  * `--from-issue <text>` (MIL-281): the single open `issue "..."` on one of the slice's own
  * elements whose text contains `text` becomes a deferred Open Question on the doc, is mirrored
- * into the state file, and its clause is removed from `modelFile`. All three edits are computed
+ * into the state file, and its clause is removed from the file that declares the slice (`modelFile`, or the storyline
+ * model file the slice lives in, GH #608). All three edits are computed
  * first; nothing is written unless every one succeeds. Zero candidates with the question already
  * deferred on the doc → the idempotent no-op; zero otherwise → refuse; two or more → refuse
  * naming each with its `.em` line.
@@ -715,16 +720,23 @@ export function runDeferFromIssue(
   const state = mirrorIntoStateFile(baseDir, sliceKey, cand.issue, input, doc.version);
   if (!state.ok) return state;
 
-  const emRaw = readFileSync(modelFile, "utf8");
+  // GH #608: a slice declared in a storyline model file has its clause there, and the element's
+  // line counts in that file. The root stays the compile unit either way.
+  const rootDir = dirname(modelFile);
+  const emFile = cand.file ? join(rootDir, cand.file) : modelFile;
+  const emRaw = readFileSync(emFile, "utf8");
   const removed = removeIssueClause(emRaw, cand.line, cand.issue);
-  if (!removed.ok) return { ok: false, message: `${modelFile}: ${removed.message}` };
+  if (!removed.ok) return { ok: false, message: `${emFile}: ${removed.message}` };
   // Verify before write: the edited model must still compile, and this issue must be gone from
   // the slice — the same discipline `em migrate` holds for its own `.em` rewrite. (The candidate
   // was the slice's only issue containing its own text — a second one would have been ambiguous
-  // above — so "gone" is simply "no element of the slice still carries it".)
+  // above — so "gone" is simply "no element of the slice still carries it".) The whole model is
+  // compiled, root and storyline files, with the edited file read from memory.
   let clean: boolean;
   try {
-    const after = compile(removed.content);
+    const disk = diskReader(rootDir);
+    const rootText = cand.file ? readFileSync(modelFile, "utf8") : removed.content;
+    const after = compileModelText(rootText, (rel) => (rel === cand.file ? removed.content : disk(rel)), modelFile);
     clean =
       !after.diagnostics.some((d) => d.severity === "error") &&
       !after.model.elements.some((el) => el.sliceIndex === doc.sliceIndex && el.issue === cand.issue);
@@ -732,11 +744,11 @@ export function runDeferFromIssue(
     clean = false;
   }
   if (!clean) {
-    return { ok: false, message: `${modelFile}: removing the issue clause at line ${removed.removedLine} would not leave a clean model — nothing written` };
+    return { ok: false, message: `${emFile}: removing the issue clause at line ${removed.removedLine} would not leave a clean model — nothing written` };
   }
 
   if (edited.changed || docResult.restamped) writeFileSync(absDoc, docResult.content, "utf8");
   if (state.changed) writeFileSync(state.path, state.content, "utf8");
-  writeFileSync(modelFile, removed.content, "utf8");
-  return { ok: true, path: doc.path, changed: true, issue: cand.issue, modelLine: removed.removedLine, signed, restamped: docResult.restamped };
+  writeFileSync(emFile, removed.content, "utf8");
+  return { ok: true, path: doc.path, changed: true, issue: cand.issue, modelLine: removed.removedLine, ...(cand.file ? { storylineFile: emFile } : {}), signed, restamped: docResult.restamped };
 }
