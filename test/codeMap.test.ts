@@ -10,7 +10,7 @@ import { compile } from "../src/pipeline.js";
 import { rmTemp } from "./helpers/rmTemp.js";
 import { formatPlace, normalizeRoot, parseCodeMap, CodeMap } from "../src/codemap/codeMap.js";
 import { derivePlaces, slicePlaces } from "../src/codemap/places.js";
-import { loadCodeMap, validateCodeMap } from "../src/codemap/codeMapValidate.js";
+import { loadCodeMap, validateCodeMap as validateCodeMapAll } from "../src/codemap/codeMapValidate.js";
 import { findSystemManifest, loadDeclaredRepos } from "../src/system/systemRepos.js";
 
 const MODEL = `model "Shop"
@@ -217,6 +217,10 @@ describe("validateCodeMap and the manifest lookup", () => {
   const SYSTEM = `systemSchemaVersion: "2.1"\nrepos:\n  storefront-web: {remote: "git@github.com:acme/storefront-web.git"}\n  orders-svc: {remote: "git@github.com:acme/orders-svc.git"}\n  payments-svc: {remote: "git@github.com:acme/payments-svc.git"}\nmodels:\n  shop: {source: models/shop/shop.em}\n`;
   const OVERRIDE = `elements:\n  receipts/view.receipts: {repo: storefront-web}\n`;
   const { model, refs } = compile(MODEL);
+  // The shared MAP names `Customer` and leaves `Staff` screens to the default on purpose, so every
+  // case built on it draws GH #613's `code-map-persona-unmapped` warning. The cases below are
+  // about the other rules and read the list without it; the warning has its own cases at the end.
+  const validateCodeMap = (...args: Parameters<typeof validateCodeMapAll>) => validateCodeMapAll(...args).filter((d) => d.code !== "code-map-persona-unmapped");
   const codes = (modelFile: string) => validateCodeMap(model, refs, modelFile).map((d) => d.code);
 
   it("no code map: no diagnostics", () => {
@@ -318,6 +322,43 @@ describe("validateCodeMap and the manifest lookup", () => {
     expect(diags).toEqual([
       { severity: "error", code: "code-map-invalid", message: 'code-map.yaml: `model: Shop.em` names no file in this directory — it must be the model file\'s exact name (this is "shop.em")', line: 2, file: "code-map.yaml" },
     ]);
+  });
+
+  describe("code-map-persona-unmapped (GH #613)", () => {
+    it("warns once per persona the map does not name, with the count and the place its ui fell to", () => {
+      const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": MAP + OVERRIDE });
+      expect(validateCodeMapAll(model, refs, modelFile)).toEqual([
+        {
+          severity: "warning",
+          code: "code-map-persona-unmapped",
+          message:
+            'code-map.yaml: persona "Staff" has no entry under `personas:`, so its 2 ui elements are placed by the default (orders-svc:services/orders) — ' +
+            "add `Staff:` under `personas:`, naming that place if it is where they belong",
+          line: 4,
+          file: "code-map.yaml",
+        },
+      ]);
+    });
+
+    it("an entry for the persona settles it, whichever place it names", () => {
+      const map = MAP.replace("contexts:", "  Staff: {repo: orders-svc, root: services/orders}\ncontexts:") + OVERRIDE;
+      const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": map });
+      expect(validateCodeMapAll(model, refs, modelFile)).toEqual([]);
+    });
+
+    it("a map with no `personas:` routes nothing by persona and stays quiet", () => {
+      const map = `codeMapSchemaVersion: "1.0"\ndefault: {repo: orders-svc, root: services/orders}\n`;
+      const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": map });
+      expect(validateCodeMapAll(model, refs, modelFile)).toEqual([]);
+    });
+
+    it("a ui placed by its own `elements:` entry is not counted", () => {
+      const map = MAP + OVERRIDE + `  orders-to-charge/ui.charge-queue: {repo: orders-svc, root: admin}\n`;
+      const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": map });
+      const diags = validateCodeMapAll(model, refs, modelFile);
+      expect(diags.map((d) => d.code)).toEqual(["code-map-persona-unmapped"]);
+      expect(diags[0].message).toContain('persona "Staff" has no entry under `personas:`, so its ui is placed by the default');
+    });
   });
 
   it("the default hint is given only when a default would help", () => {

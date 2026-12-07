@@ -818,6 +818,13 @@ export const RULES = {
     usageCategory: "code map unknown persona",
     docAnchor: "code-map",
   },
+  "code-map-persona-unmapped": {
+    severity: "warning",
+    title: "A persona's ui falls to the default place",
+    fix: "Add the persona under `personas:` in code-map.yaml, naming the default place if that is where its screens belong.",
+    usageCategory: "code map persona unmapped",
+    docAnchor: "code-map",
+  },
   "code-map-unknown-context": {
     severity: "error",
     title: "Code map names an unknown context",

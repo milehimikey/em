@@ -13,7 +13,7 @@ import { Diagnostic } from "../model/validate.js";
 import { pushDiag } from "../model/rules.js";
 import { SELF_REPO_ID } from "../system/manifest.js";
 import { loadDeclaredRepos } from "../system/systemRepos.js";
-import { CODE_MAP_FILE, CodeMap, parseCodeMap, Place } from "./codeMap.js";
+import { CODE_MAP_FILE, CodeMap, formatPlace, parseCodeMap, Place } from "./codeMap.js";
 import { derivePlaces } from "./places.js";
 import { codeRootPlaces } from "./codeRoots.js";
 
@@ -162,5 +162,32 @@ export function validateCodeMap(
       refs: [p.ref],
     });
   });
+
+  // GH #613: a map that routes by persona, and a persona it does not name. Its `ui` falls to the
+  // default place, which is right for a back-office screen served by the backend and wrong for a
+  // frontend nobody added to the map; only an entry says which. A map with no `personas:` routes
+  // nothing by persona and stays quiet, and so does a `ui` placed by its own `elements:` entry.
+  if (map.personas.length > 0) {
+    const named = new Set(map.personas.map((r) => r.key));
+    const fallen = new Map<string, { count: number; places: string }>();
+    model.elements.forEach((el, i) => {
+      if (el.kind !== "ui" || el.persona === undefined || named.has(el.persona)) return;
+      const p = placement.elements[i];
+      if (p.placedBy !== "default" && p.placedBy !== "code-roots") return;
+      const seen = fallen.get(el.persona);
+      if (seen) seen.count++;
+      else fallen.set(el.persona, { count: 1, places: p.places.map(formatPlace).join(", ") });
+    });
+    for (const [persona, f] of fallen) {
+      const diags: Diagnostic[] = [];
+      pushDiag(diags, "code-map-persona-unmapped", {
+        message:
+          `${CODE_MAP_FILE}: persona "${persona}" has no entry under \`personas:\`, so its ${f.count === 1 ? "ui is" : `${f.count} ui elements are`} ` +
+          `placed by the default (${f.places}) — add \`${persona}:\` under \`personas:\`, naming that place if it is where they belong`,
+        line: map.personas[0].line,
+      });
+      out.push(...diags.map(inCodeMap));
+    }
+  }
   return out;
 }
