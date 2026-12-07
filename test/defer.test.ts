@@ -451,3 +451,48 @@ describe("applyDefer matched text (GH #283)", () => {
     expect(r.ok && r.matched).toBeFalsy();
   });
 });
+
+describe("em slice defer --from-issue on a slice in a storyline model file (GH #608)", () => {
+  let dir: string;
+  const ROOT_EM = 'model "Shop"\npersona Customer\n\nslice "Browse" {\n  ui Shelf @Customer\n  command Pick Item\n  event Item Picked\n}\n\nstoryline "Checkout" in "checkout/checkout.em"\n';
+  // The clause sits on line 5 of the storyline file. Line 5 of the root is `ui Shelf @Customer`.
+  const STORY_EM =
+    'storyline "Checkout"\n\n' +
+    'slice "Pay" {\n' +
+    "  ui Screen @Customer\n" +
+    '  command Pay Now issue "What about chargebacks?" note "slices/pay.md"\n' +
+    "  event Paid\n" +
+    "}\n";
+  const storyPath = () => join(dir, "checkout", "checkout.em");
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "em-cli-defer-storyline-"));
+    mkdirSync(join(dir, "slices"));
+    mkdirSync(join(dir, "checkout"));
+    writeFileSync(
+      join(dir, "slices", "pay.md"),
+      "---\nschemaVersion: 1\npattern: state-change\nswimlane: order\nstatus: reviewed\nversion: 1\n" +
+        "reviewedBy: Sam\nreviewedOn: 2026-10-01\n---\n# Slice: Pay\n\n## Open Questions\n\n## Notes\n",
+    );
+    writeFileSync(join(dir, "model.em"), ROOT_EM);
+    writeFileSync(storyPath(), STORY_EM);
+    writeFileSync(join(dir, ".event-modeling.md"), STATE);
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("removes the clause from the storyline file, at that file's line, and leaves the root alone", () => {
+    const d = em(["slice", "defer", "model.em", "pay", "--from-issue", "chargebacks", "--until", "v2", "--decision", "manual review", "--by", "Alex", "--on", "2026-10-08"], dir);
+    expect(d.stderr).not.toContain("em slice defer:");
+    expect(d.status).toBe(0);
+    expect(d.stdout).toBe('deferred: slices/pay.md (issue "What about chargebacks?" → v2; issue clause removed from checkout/checkout.em:5)\n');
+    expect(readFileSync(storyPath(), "utf8")).toBe(STORY_EM.replace(' issue "What about chargebacks?"', ""));
+    expect(readFileSync(join(dir, "model.em"), "utf8")).toBe(ROOT_EM);
+    expect(readFileSync(join(dir, "slices", "pay.md"), "utf8")).toContain("- [x] What about chargebacks? — v1: manual review; deferred to v2 (2026-10-08, Alex)");
+    expect(em(["validate", "model.em", "--list-issues"], dir).stdout).not.toContain("chargebacks");
+  });
+
+  it("is a no-op the second time", () => {
+    const d = em(["slice", "defer", "model.em", "pay", "--from-issue", "chargebacks", "--until", "v2", "--decision", "manual review", "--by", "Alex", "--on", "2026-10-08"], dir);
+    expect(d.status).toBe(0);
+    expect(d.stdout).toBe("already deferred (no-op): slices/pay.md\n");
+  });
+});
