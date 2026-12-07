@@ -5543,7 +5543,9 @@ finding has an integer `id` (unique, ascending); `surface` is one of `structural
 `internal`/`other`; `class`/`evidence` are non-empty strings; `slice` is a string or `null`;
 `locus` is `null` or one of `model`/`doc`/`code`/`none`; `resolvedBy`/`resolvedOn` are non-empty/
 valid-date-or-`null`, and BOTH are required once `locus` is non-null (a ruling is recorded with
-who and when, same discipline every other ratify/review/rule act in `em` holds).
+who and when, same discipline every other ratify/review/rule act in `em` holds). A field the schema does
+not name, on the document or on a finding (`severity`, `sliceVersion`, a proposed ruling), is accepted, and
+`em conform-supersede` carries it through when it rewrites the file (GH #606): the schema is additive-only.
 
 | Flag | Effect |
 |---|---|
