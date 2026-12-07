@@ -345,6 +345,27 @@ export function isSignedDoc(raw: string): boolean {
   return by !== null && normalizeFieldValue(by[2]) !== null;
 }
 
+/**
+ * GH #607: on a signed doc, an item that was already there unchecked is part of the signed body
+ * (`ratifiedHash` leaves out only the heading and the items already marked `deferred to v<n>`), so
+ * rewriting it as deferred would change what was signed. Returns the refusal, naming the way to
+ * reopen the doc, or null when the deferral is an append and the hash cannot move.
+ */
+export function signedRewriteRefusal(raw: string, sliceKey: string, input: DeferInput): string | null {
+  const existing = applyDefer(raw, input);
+  if (!existing.ok || !existing.changed) return null;
+  const range = locateFrontmatterInner(raw);
+  const statusMatch = range ? fieldLineRegex("status").exec(raw.slice(range.innerStart, range.innerEnd)) : null;
+  const shipped = (statusMatch ? normalizeFieldValue(statusMatch[2])?.toLowerCase() : null) === "implemented";
+  const reopen = shipped
+    ? `\`em slice revise <model> ${sliceKey}\` opens the next version with the question still open`
+    : `withdraw the sign-off with \`em slice revise <model> ${sliceKey} --withdraw\`, defer the question, then ratify again`;
+  return (
+    "this question was unchecked when the slice was signed, so it is part of the signed body and deferring it " +
+    `would change what was signed — nothing written. ${shipped ? "" : "To defer it, "}${reopen}`
+  );
+}
+
 /** The `ratifiedHash:` a doc records, or null when it has none (ratified before 1.15, or never). */
 function recordedHash(raw: string): string | null {
   const range = locateFrontmatterInner(raw);
@@ -641,9 +662,14 @@ export function runDefer(
   const absDoc = docAbsPath(baseDir, doc.path); // GH #421
   const docRaw = readFileSync(absDoc, "utf8");
 
-  // GH #253: a signed doc has no `- [ ]` to rewrite (readiness required none) — the deferral is
-  // appended as an already-deferred item, outside the hash. A draft is edited as ever.
+  // GH #253: on a signed doc the deferral is appended as an already-deferred item, outside the
+  // hash. GH #607: a `- [ ]` that was there at sign-off is inside the hash and is refused, with
+  // the way to reopen the doc. A draft is edited as ever.
   const signed = isSignedDoc(docRaw);
+  if (signed) {
+    const refusal = signedRewriteRefusal(docRaw, sliceKey, { ...input, currentVersion: doc.version });
+    if (refusal !== null) return { ok: false, message: `${doc.path}: ${refusal}` };
+  }
   const edited = signed
     ? applyDeferOrAppend(docRaw, input.question, { ...input, currentVersion: doc.version })
     : applyDefer(docRaw, { ...input, currentVersion: doc.version });
@@ -711,6 +737,10 @@ export function runDeferFromIssue(
   }
   const [cand] = candidates;
 
+  if (signed) {
+    const refusal = signedRewriteRefusal(docRaw, sliceKey, { ...input, question: cand.issue, currentVersion: doc.version });
+    if (refusal !== null) return { ok: false, message: `${doc.path}: ${refusal}` };
+  }
   const edited = applyDeferOrAppend(docRaw, cand.issue, { ...input, currentVersion: doc.version });
   if (!edited.ok) return { ok: false, message: `${doc.path}: ${edited.message}` };
   // GH #253: on a signed doc the appended item sits outside `ratifiedHash` — verified before write.

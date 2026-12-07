@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyDefer, applyDeferOrAppend, applyDeferStateFile, removeIssueClause, reopenDeferred, DeferInput } from "../src/cli/defer.js";
+import { applyDefer, applyDeferOrAppend, applyDeferStateFile, removeIssueClause, reopenDeferred, signedRewriteRefusal, DeferInput } from "../src/cli/defer.js";
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -494,5 +494,65 @@ describe("em slice defer --from-issue on a slice in a storyline model file (GH #
     const d = em(["slice", "defer", "model.em", "pay", "--from-issue", "chargebacks", "--until", "v2", "--decision", "manual review", "--by", "Alex", "--on", "2026-10-08"], dir);
     expect(d.status).toBe(0);
     expect(d.stdout).toBe("already deferred (no-op): slices/pay.md\n");
+  });
+});
+
+describe("em slice defer on an item that was unchecked at sign-off (GH #607)", () => {
+  const SIGNED =
+    "---\nschemaVersion: 1\npattern: state-change\nstatus: ready-to-implement\nversion: 1\nratifiedBy: Alex\nratifiedOn: 2026-10-02\n---\n" +
+    "# Slice: Pay\n\n## Open Questions\n\n- [ ] What about chargebacks?\n\n## Notes\n";
+  const IN: DeferInput = { question: "chargebacks", until: "v2", decision: "manual review", by: "Alex", on: "2026-10-08", currentVersion: 1 };
+
+  it("refuses the rewrite on a ratified doc and names the way to reopen it", () => {
+    expect(signedRewriteRefusal(SIGNED, "pay", IN)).toBe(
+      "this question was unchecked when the slice was signed, so it is part of the signed body and deferring it would change what was signed — " +
+        "nothing written. To defer it, withdraw the sign-off with `em slice revise <model> pay --withdraw`, defer the question, then ratify again",
+    );
+  });
+
+  it("on a shipped doc points at the next version", () => {
+    const shipped = SIGNED.replace("status: ready-to-implement", "status: implemented");
+    expect(signedRewriteRefusal(shipped, "pay", IN)).toContain("`em slice revise <model> pay` opens the next version with the question still open");
+  });
+
+  it("is silent when the deferral is an append: no such unchecked item on the doc", () => {
+    expect(signedRewriteRefusal(SIGNED, "pay", { ...IN, question: "a question raised after sign-off" })).toBeNull();
+    const alreadyDeferred = SIGNED.replace("- [ ] What about chargebacks?", "- [x] What about chargebacks? — v1: manual review; deferred to v2 (2026-10-08, Alex)");
+    expect(signedRewriteRefusal(alreadyDeferred, "pay", IN)).toBeNull();
+  });
+
+  describe("CLI", () => {
+    let dir: string;
+    beforeAll(() => {
+      dir = mkdtempSync(join(tmpdir(), "em-cli-defer-signed-"));
+      mkdirSync(join(dir, "slices"));
+      writeFileSync(join(dir, "model.em"), 'slice "Pay" {\n  ui Screen @Customer\n  command Pay Now note "slices/pay.md"\n  event Paid\n}\nslice "Read" {\n  view Paid List from "Paid"\n  ui List @Customer\n}\n');
+      writeFileSync(
+        join(dir, "slices", "pay.md"),
+        "---\nschemaVersion: 1\npattern: state-change\nswimlane: order\nstatus: reviewed\nversion: 1\nreviewedBy: Sam\nreviewedOn: 2026-10-01\n---\n" +
+          "# Slice: Pay\n\n## Open Questions\n\n- [ ] What about chargebacks?\n\n## Notes\n",
+      );
+      writeFileSync(join(dir, ".event-modeling.md"), STATE);
+    });
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+    it("a doc ratified with an unchecked item: defer refuses with the reason, writes nothing, and no longer calls it a bug in em", () => {
+      expect(em(["slice", "ratify", "model.em", "pay", "--by", "Alex", "--no-ref"], dir).status).toBe(0);
+      const before = readFileSync(join(dir, "slices", "pay.md"), "utf8");
+      const state = readFileSync(join(dir, ".event-modeling.md"), "utf8");
+      const d = em(["slice", "defer", "model.em", "pay", "chargebacks", "--until", "v2", "--decision", "manual review", "--by", "Alex"], dir);
+      expect(d.status).toBe(1);
+      expect(d.stderr).toContain("em slice defer: slices/pay.md: this question was unchecked when the slice was signed");
+      expect(d.stderr).toContain("em slice revise <model> pay --withdraw");
+      expect(d.stderr).not.toContain("bug in em");
+      expect(readFileSync(join(dir, "slices", "pay.md"), "utf8")).toBe(before);
+      expect(readFileSync(join(dir, ".event-modeling.md"), "utf8")).toBe(state);
+    });
+
+    it("a question raised after sign-off is still appended, outside the hash", () => {
+      const d = em(["slice", "defer", "model.em", "pay", "What about refunds?", "--until", "v2", "--decision", "manual review", "--by", "Alex", "--on", "2026-10-08"], dir);
+      expect(d.status).toBe(0);
+      expect(readFileSync(join(dir, "slices", "pay.md"), "utf8")).toContain("- [x] What about refunds? — v1: manual review; deferred to v2 (2026-10-08, Alex)");
+    });
   });
 });

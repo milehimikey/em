@@ -1690,7 +1690,9 @@ slice
       "already-deferred `[x]` item is APPENDED to the doc's Open Questions — `ratifiedHash` excludes the " +
       "section heading and its `deferred to v<n>` items, so the signature, `--slice-ready` and ratify's " +
       "re-run stay valid, and the question is visible in the ratified doc; a hash in an older scope (pre-1.17, 1.17–1.18) is " +
-      "re-stamped in the same edit. Refuses a doc whose body already fails its hash",
+      "re-stamped in the same edit. Refuses a doc whose body already fails its hash, and refuses to rewrite an item that " +
+      "was already there unchecked when the doc was signed (GH #607): that item is inside the hash, so reopen the doc with " +
+      "`em slice revise` first",
   )
   .argument("<file>", "input .em file")
   .argument("<slice-key>", "slice export key (kebab-case)")

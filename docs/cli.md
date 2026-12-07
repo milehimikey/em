@@ -5042,8 +5042,11 @@ finds the single unchecked `- [ ]` item under `## Open Questions` whose text con
 ```
 
 **On a ratified or shipped doc defer appends, outside the hash (GH #253).** When the doc is
-`status: ready-to-implement` with `ratifiedBy:` set, or `status: implemented`, it has no `- [ ]` to
-rewrite (readiness required none), and its body is the signed spec. `ratifiedHash` is computed over
+`status: ready-to-implement` with `ratifiedBy:` set, or `status: implemented`, its body is the signed
+spec. An item that was already there unchecked when the doc was signed is inside the hash, so defer
+refuses to rewrite it (GH #607): withdraw the sign-off with `em slice revise <file> <slice-key>
+--withdraw`, defer, and ratify again, or on a shipped doc let `em slice revise` open the next version
+with the question still open. `ratifiedHash` is computed over
 the body **minus** the `## Open Questions` heading and its `deferred to v<n>` items
 ([slice-doc-schema.md](slice-doc-schema.md#how-the-parser-reads-frontmatter)) — a deferral describes
 a later version, not the one that was signed — so defer appends the already-deferred item
