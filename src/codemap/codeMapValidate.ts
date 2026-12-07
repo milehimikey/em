@@ -5,7 +5,7 @@
 // `code-map.yaml` gets no diagnostic and no filesystem walk beyond one `existsSync`, so a project
 // whose model and code share one repository sees no change.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { NormalizedModel } from "../model/model.js";
 import { RefsResult } from "../model/refs.js";
@@ -44,7 +44,10 @@ export function loadCodeMap(modelFile: string): LoadedCodeMap {
   // this one, even when the rest of it is malformed.
   const named = declaredModel(text);
   if (named !== null && named !== basename(modelFile)) {
-    if (existsSync(join(dirname(modelFile), named))) return { kind: "none" };
+    // The exact name, case included: on a case-insensitive file system `existsSync("Shop.em")` is
+    // true for "shop.em", which would switch this model's map off without a word.
+    const other = join(dirname(modelFile), named);
+    if (existsSync(other) && readdirSync(dirname(other)).includes(basename(other))) return { kind: "none" };
     // It names no file here: a typo (or wrong case) that would otherwise switch the map off silently.
     pushDiag(diagnostics, "code-map-invalid", {
       message: `${CODE_MAP_FILE}: \`model: ${named}\` names no file in this directory — it must be the model file's exact name (this is "${basename(modelFile)}")`,
