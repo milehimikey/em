@@ -60,6 +60,10 @@ export interface Finding {
   locus: FindingLocus | null;
   resolvedBy: string | null;
   resolvedOn: string | null;
+  /** GH #606: fields a producer added beyond the schema's own (`severity`, `sliceVersion`, ...).
+   *  The schema is additive-only, so `em conform-findings check` accepts them, and a rewrite of
+   *  the file carries them through untouched instead of dropping them. */
+  extra?: Record<string, unknown>;
 }
 
 export interface FindingsDoc {
@@ -68,27 +72,55 @@ export interface FindingsDoc {
   report: string;
   revision: string;
   findings: Finding[];
+  /** GH #606: document-level fields beyond the schema's own, carried through a rewrite. */
+  extra?: Record<string, unknown>;
+}
+
+const FINDING_KEYS: ReadonlySet<string> = new Set(["class", "evidence", "id", "locus", "resolvedBy", "resolvedOn", "slice", "surface"]);
+const DOC_KEYS: ReadonlySet<string> = new Set(["findings", "findingsSchemaVersion", "model", "report", "revision"]);
+
+/** The keys of `obj` the schema does not name, or `undefined` when there are none. */
+function extraFields(obj: Record<string, unknown>, known: ReadonlySet<string>): Record<string, unknown> | undefined {
+  const extra: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) if (!known.has(k)) extra[k] = v;
+  return Object.keys(extra).length > 0 ? extra : undefined;
+}
+
+/** The schema's own fields win over a same-named extra; keys in code-unit order, as the fixed
+ *  lists always were, so a document with no extra field serialises exactly as before. */
+function withExtra(known: Record<string, unknown>, extra: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!extra) return known;
+  const merged: Record<string, unknown> = { ...extra, ...known };
+  return Object.fromEntries(Object.keys(merged).sort().map((k) => [k, merged[k]]));
 }
 
 /** Serialize a `FindingsDoc` deterministically — see module header. */
 export function serializeFindingsDoc(doc: FindingsDoc): string {
   const sorted = [...doc.findings].sort((a, b) => a.id - b.id);
-  const canonical = {
-    findings: sorted.map((f) => ({
-      class: f.class,
-      evidence: f.evidence,
-      id: f.id,
-      locus: f.locus,
-      resolvedBy: f.resolvedBy,
-      resolvedOn: f.resolvedOn,
-      slice: f.slice,
-      surface: f.surface,
-    })),
-    findingsSchemaVersion: doc.findingsSchemaVersion,
-    model: doc.model,
-    report: doc.report,
-    revision: doc.revision,
-  };
+  const canonical = withExtra(
+    {
+      findings: sorted.map((f) =>
+        withExtra(
+          {
+            class: f.class,
+            evidence: f.evidence,
+            id: f.id,
+            locus: f.locus,
+            resolvedBy: f.resolvedBy,
+            resolvedOn: f.resolvedOn,
+            slice: f.slice,
+            surface: f.surface,
+          },
+          f.extra,
+        ),
+      ),
+      findingsSchemaVersion: doc.findingsSchemaVersion,
+      model: doc.model,
+      report: doc.report,
+      revision: doc.revision,
+    },
+    doc.extra,
+  );
   return `${JSON.stringify(canonical, null, 2)}\n`;
 }
 
@@ -167,6 +199,7 @@ export function validateFindingsShape(input: unknown): { ok: true; doc: Findings
         locus: (f.locus as FindingLocus | null) ?? null,
         resolvedBy: (f.resolvedBy as string | null) ?? null,
         resolvedOn: (f.resolvedOn as string | null) ?? null,
+        ...(extraFields(f, FINDING_KEYS) ? { extra: extraFields(f, FINDING_KEYS) } : {}),
       });
     });
   }
@@ -180,6 +213,7 @@ export function validateFindingsShape(input: unknown): { ok: true; doc: Findings
       report: obj.report as string,
       revision: obj.revision as string,
       findings,
+      ...(extraFields(obj, DOC_KEYS) ? { extra: extraFields(obj, DOC_KEYS) } : {}),
     },
   };
 }

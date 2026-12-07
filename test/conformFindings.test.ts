@@ -181,6 +181,51 @@ describe("validateFindingsShape", () => {
   });
 });
 
+describe("fields beyond the schema (GH #606)", () => {
+  const raw = {
+    findingsSchemaVersion: "1.0",
+    model: "checkout.em",
+    report: "conformance/2026-09-01-report.md",
+    revision: "8f12ed8",
+    runBy: "conform-agent",
+    findings: [
+      { ...sampleFinding({ id: 1 }), severity: "high", proposedLocus: "code", code: { file: "src/Order.kt", line: 42 } },
+      { ...sampleFinding({ id: 2, slice: "billing" }) },
+    ],
+  };
+
+  it("are accepted and carried on the parsed document", () => {
+    const result = validateFindingsShape(raw);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.doc.extra).toEqual({ runBy: "conform-agent" });
+    expect(result.doc.findings[0].extra).toEqual({ severity: "high", proposedLocus: "code", code: { file: "src/Order.kt", line: 42 } });
+    expect(result.doc.findings[1].extra).toBeUndefined();
+  });
+
+  it("survive a ruling and a rewrite, on the ruled finding and the others", () => {
+    const parsed = validateFindingsShape(raw);
+    if (!parsed.ok) throw new Error("expected a valid document");
+    const ruled = applyFindingsRuling(parsed.doc, [1], "code", "Alex Rivera", "2026-09-02");
+    if (!ruled.ok) throw new Error(ruled.message);
+    const written = JSON.parse(serializeFindingsDoc(ruled.doc));
+    expect(written.runBy).toBe("conform-agent");
+    expect(written.findings[0]).toEqual({ ...raw.findings[0], locus: "code", resolvedBy: "Alex Rivera", resolvedOn: "2026-09-02" });
+    expect(written.findings[1]).toEqual(raw.findings[1]);
+    // Keys stay in one sorted order, extras among the schema's own.
+    expect(Object.keys(written.findings[0])).toEqual(Object.keys(written.findings[0]).slice().sort());
+    expect(Object.keys(written)).toEqual(Object.keys(written).slice().sort());
+  });
+
+  it("a document with no extra field serialises exactly as before", () => {
+    const text = serializeFindingsDoc(sampleDoc());
+    const parsed = validateFindingsShape(JSON.parse(text));
+    if (!parsed.ok) throw new Error("expected a valid document");
+    expect(parsed.doc).toEqual(sampleDoc());
+    expect(serializeFindingsDoc(parsed.doc)).toBe(text);
+  });
+});
+
 describe("findingsPathForReport", () => {
   it("swaps -report.md for -findings.json", () => {
     expect(findingsPathForReport("conformance/2026-09-01-report.md")).toBe("conformance/2026-09-01-findings.json");
