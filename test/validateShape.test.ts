@@ -74,11 +74,11 @@ describe("em validate --shape", () => {
     expect(r.stdout).toContain("shape-accepted: <rule> <refs> — <reason>");
   }, 30_000);
 
-  it("--json carries shapeSchemaVersion 1.0 with per-rule arrays and refs; every family rule is listed", () => {
+  it("--json carries shapeSchemaVersion 1.1 with per-rule arrays and refs; every family rule is listed", () => {
     const r = em(["validate", "crud.em", "--shape", "--json"], dir);
     expect(r.status).toBe(0);
     const doc = JSON.parse(r.stdout);
-    expect(doc.shapeSchemaVersion).toBe("1.0");
+    expect(doc.shapeSchemaVersion).toBe("1.1");
     expect(doc.clean).toBe(false);
     expect(doc.summary).toMatchObject({ findings: 1, waived: 0 });
     const rule = doc.rules.find((x: { code: string }) => x.code === "timeline-entity-clustered");
@@ -164,6 +164,221 @@ describe("em validate --shape", () => {
   });
 });
 
+// GH #595: the `shape-accepted:` / `accepted:` bullets of `.event-modeling.md` `## Decisions log`.
+describe("accepted findings: em validate reads the Decisions log (GH #595)", () => {
+  const RULE = "timeline-entity-clustered";
+  const ACCEPT = `- 2026-10-18: shape-accepted: ${RULE} create-class rename-class retire-class — one entity, CRUD on purpose`;
+  const stateFile = (...bullets: string[]) =>
+    writeFileSync(join(dir, ".event-modeling.md"), `# Crud\n\n- **Model file:** \`crud.em\`\n\n## Decisions log\n\n${bullets.join("\n")}\n\n## Open questions / parking lot\n`);
+  const UNREAD = '  warn :24 event "Price Set" is not read by any read model';
+
+  it("plain validate: the accepted finding leaves the warnings and is listed in an `accepted` block; exit 0", () => {
+    const before = em(["validate", "crud.em"], dir);
+    expect(before.stderr).toContain("3 consecutive State Change slices");
+    stateFile(ACCEPT);
+    const r = em(["validate", "crud.em"], dir);
+    expect(r.status).toBe(0);
+    expect(r.stderr).not.toContain("3 consecutive State Change slices");
+    expect(r.stderr).toContain(UNREAD);
+    expect(r.stderr).not.toContain("note:");
+    expect(r.stdout).toBe(`accepted (1, not counted):\n  ${RULE}: create-class, rename-class, retire-class — one entity, CRUD on purpose\n`);
+  }, 30_000);
+
+  it("plain validate --json (1.1): `accepted[]` carries accepted: true and the bullet; totals leave it out", () => {
+    stateFile(ACCEPT);
+    const doc = JSON.parse(em(["validate", "crud.em", "--json"], dir).stdout);
+    expect(doc.validateSchemaVersion).toBe("1.1");
+    expect(doc.ok).toBe(true);
+    expect(doc.summary).toEqual({ errors: 0, warnings: 1, total: 1, accepted: 1 });
+    expect(doc.diagnostics.map((d: { code: string }) => d.code)).toEqual(["both-ends-of-a-flow/event-unread"]);
+    expect(doc.accepted).toHaveLength(1);
+    expect(doc.accepted[0]).toMatchObject({
+      severity: "warning",
+      code: RULE,
+      refs: ["create-class", "rename-class", "retire-class"],
+      usageCategory: RULES[RULE].usageCategory,
+      accepted: true,
+      acceptedBy: [{ line: 7, date: "2026-10-18", reason: "one entity, CRUD on purpose" }],
+    });
+    expect(doc.acceptedNotes).toEqual([]);
+  }, 30_000);
+
+  it("a model whose only finding is accepted prints `ok — no issues` after the block", () => {
+    writeFileSync(join(dir, "crud.em"), CRUD + 'slice "Prices" {\n  view Prices from "Price Set"\n  ui Price Screen\n}\n');
+    stateFile(ACCEPT);
+    const r = em(["validate", "crud.em"], dir);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toBe(`accepted (1, not counted):\n  ${RULE}: create-class, rename-class, retire-class — one entity, CRUD on purpose\nok — no issues\n`);
+  }, 30_000);
+
+  it("--shape: the table counts 0, the finding is in the `accepted` block, and --json is clean with it under the rule's `accepted`", () => {
+    stateFile(ACCEPT);
+    const text = em(["validate", "crud.em", "--shape"], dir);
+    expect(text.status).toBe(0);
+    expect(text.stdout).toMatch(/timeline-entity-clustered\s+0\s+-\s+docs\/validation\.md#shape/);
+    expect(text.stdout).toContain(`\naccepted (1, not counted):\n  ${RULE}: create-class, rename-class, retire-class — one entity, CRUD on purpose\n\nok — no shape findings`);
+    const doc = JSON.parse(em(["validate", "crud.em", "--shape", "--json"], dir).stdout);
+    expect(doc.clean).toBe(true);
+    expect(doc.summary).toEqual({ findings: 0, waived: 0, accepted: 1, rules: shapeRuleCodes().length });
+    const rule = doc.rules.find((x: { code: string }) => x.code === RULE);
+    expect(rule.count).toBe(0);
+    expect(rule.findings).toEqual([]);
+    expect(rule.accepted).toEqual([
+      { message: expect.stringContaining("3 consecutive"), line: 2, refs: ["create-class", "rename-class", "retire-class"], accepted: true, acceptedBy: [{ line: 7, date: "2026-10-18", reason: "one entity, CRUD on purpose" }] },
+    ]);
+    expect(doc.acceptedNotes).toEqual([]);
+  }, 30_000);
+
+  it("--shape with a waive file too: the finding stays under `waived` (accepted: true), the waiver and the bullet are both used", () => {
+    stateFile(ACCEPT);
+    writeFileSync(join(dir, "shape.waive"), "create-class\nrename-class\nretire-class\n");
+    const r = em(["validate", "crud.em", "--shape", "--waive-file", "shape.waive", "--json"], dir);
+    expect(r.stderr).toBe("");
+    const doc = JSON.parse(r.stdout);
+    expect(doc.summary).toMatchObject({ findings: 0, waived: 1, accepted: 0 });
+    expect(doc.staleWaivers).toEqual([]);
+    expect(doc.acceptedNotes).toEqual([]);
+    const rule = doc.rules.find((x: { code: string }) => x.code === RULE);
+    expect(rule.waived.map((w: { accepted: boolean }) => w.accepted)).toEqual([true]);
+    expect(rule.accepted).toEqual([]);
+    // waived only, no bullet: the entry says so
+    rmSync(join(dir, ".event-modeling.md"));
+    const waivedOnly = JSON.parse(em(["validate", "crud.em", "--shape", "--waive-file", "shape.waive", "--json"], dir).stdout);
+    expect(waivedOnly.rules.find((x: { code: string }) => x.code === RULE).waived.map((w: { accepted: boolean }) => w.accepted)).toEqual([false]);
+  }, 30_000);
+
+  it("--slice-ready: the accepted finding is listed as accepted for the slices it names, not as a scoped diagnostic", () => {
+    const before = JSON.parse(em(["validate", "crud.em", "--slice-ready", "create-class", "--json"], dir).stdout);
+    expect(before.validateSliceReadySchemaVersion).toBe("1.6");
+    expect(before.diagnostics.map((d: { code: string }) => d.code)).toContain(RULE);
+    expect(before.accepted).toEqual([]);
+    expect(before.acceptedNotes).toEqual([]);
+    stateFile(ACCEPT);
+    const r = em(["validate", "crud.em", "--slice-ready", "create-class", "--json"], dir);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.diagnostics.map((d: { code: string }) => d.code)).not.toContain(RULE);
+    expect(doc.accepted.map((a: { code: string; accepted: boolean }) => [a.code, a.accepted])).toEqual([[RULE, true]]);
+    expect(doc.blockedBy).toEqual(before.blockedBy);
+    expect(r.status).toBe(1); // still not ready: no doc bound — acceptance changed no gate
+    expect(r.stderr).not.toContain("3 consecutive State Change slices");
+    const text = em(["validate", "crud.em", "--slice-ready", "create-class"], dir);
+    expect(text.stdout).toBe(
+      `accepted (1, not counted):\n  ${RULE}: create-class, rename-class, retire-class — one entity, CRUD on purpose\nslice "create-class" is NOT ready-to-implement — blocked by: slice-ready-no-doc-bound\n`,
+    );
+    // a slice the finding does not name lists nothing
+    expect(JSON.parse(em(["validate", "crud.em", "--slice-ready", "set-price", "--json"], dir).stdout).accepted).toEqual([]);
+  }, 60_000);
+
+  it("stale, unknown-rule, not-acceptable and unparseable bullets are notes on stderr and in --json; the exit code and the warnings do not change", () => {
+    const clean = em(["validate", "crud.em"], dir);
+    stateFile(
+      "- 2026-10-18: shape-accepted: retry-slice-of set-price — nothing fires there any more",
+      "- 2026-10-18: accepted: no-such-rule set-price — a typo",
+      "- 2026-10-18: accepted: both-ends-of-a-flow/event-unread set-price — not a rule that can be accepted",
+      `- 2026-10-18: shape-accepted: ${RULE} create-class`,
+    );
+    const notes = [
+      'note: accepted bullet at .event-modeling.md:8 names an unknown rule "no-such-rule" — ignored',
+      'note: accepted bullet at .event-modeling.md:9 names rule "both-ends-of-a-flow/event-unread", which cannot be accepted (only shape-family rules and rules marked acceptable can) — ignored',
+      "note: accepted bullet at .event-modeling.md:10 is not read: it gives no reason — expected `- <YYYY-MM-DD>: shape-accepted: <rule> <refs> — <reason>`",
+      "note: accepted bullet at .event-modeling.md:7 (retry-slice-of set-price) matches no current finding — stale; remove it, or correct its refs",
+    ];
+    const r = em(["validate", "crud.em"], dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(clean.stdout);
+    expect(r.stderr).toBe(clean.stderr + notes.join("\n") + "\n");
+    expect(r.stderr.split("\n").filter((l) => l.trimStart().startsWith("warn"))).toEqual(clean.stderr.split("\n").filter((l) => l.trimStart().startsWith("warn")));
+    const json = em(["validate", "crud.em", "--json"], dir);
+    const doc = JSON.parse(json.stdout);
+    expect(json.status).toBe(0);
+    expect(doc.summary).toEqual({ errors: 0, warnings: 2, total: 2, accepted: 0 });
+    expect(doc.accepted).toEqual([]);
+    expect(doc.acceptedNotes.map((n: { kind: string; line: number; rule: string | null }) => [n.kind, n.line, n.rule])).toEqual([
+      ["unknown-rule", 8, "no-such-rule"],
+      ["rule-not-acceptable", 9, "both-ends-of-a-flow/event-unread"],
+      ["unparseable", 10, RULE],
+      ["stale", 7, "retry-slice-of"],
+    ]);
+    expect(doc.acceptedNotes[3]).toEqual({
+      kind: "stale",
+      line: 7,
+      text: "2026-10-18: shape-accepted: retry-slice-of set-price — nothing fires there any more",
+      rule: "retry-slice-of",
+      refs: ["set-price"],
+      message: notes[3].slice("note: ".length),
+    });
+    const shape = em(["validate", "crud.em", "--shape", "--json"], dir);
+    expect(shape.status).toBe(0);
+    expect(shape.stderr).toBe(notes.join("\n") + "\n");
+    expect(JSON.parse(shape.stdout).acceptedNotes).toEqual(doc.acceptedNotes);
+    expect(JSON.parse(shape.stdout).summary.findings).toBe(1);
+    // --slice-ready reports only the notes of bullets naming that slice
+    const ready = em(["validate", "crud.em", "--slice-ready", "set-price", "--json"], dir);
+    expect(JSON.parse(ready.stdout).acceptedNotes.map((n: { line: number }) => n.line)).toEqual([8, 9, 7]);
+    expect(JSON.parse(em(["validate", "crud.em", "--slice-ready", "class-list", "--json"], dir).stdout).acceptedNotes).toEqual([]);
+  }, 90_000);
+
+  it("a failing model still fails: an accepted bullet never changes a non-zero exit", () => {
+    writeFileSync(join(dir, "crud.em"), CRUD + 'slice "Broken" {\n  view Broken View from "No Such Event"\n}\n');
+    const before = em(["validate", "crud.em"], dir);
+    expect(before.status).toBe(1);
+    stateFile(ACCEPT, "- 2026-10-18: accepted: view-from-unresolved broken — errors cannot be accepted");
+    const r = em(["validate", "crud.em"], dir);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('names rule "view-from-unresolved", which cannot be accepted');
+    expect(r.stderr.split("\n").filter((l) => l.trimStart().startsWith("error"))).toEqual(before.stderr.split("\n").filter((l) => l.trimStart().startsWith("error")));
+  }, 30_000);
+
+  it("no state file, or one with no accepted bullet: text is byte-identical, and JSON differs only by the new empty fields", () => {
+    const modes = [["validate", "crud.em"], ["validate", "crud.em", "--shape"], ["validate", "crud.em", "--slice-ready", "create-class"]];
+    const none = modes.map((m) => em(m, dir));
+    const noneJson = modes.map((m) => em([...m, "--json"], dir));
+    stateFile("- 2026-10-18: renamed the Catalog context", "- 2026-10-19: decided to keep one price per class");
+    modes.forEach((m, i) => {
+      const r = em(m, dir);
+      expect([r.status, r.stdout, r.stderr], m.join(" ")).toEqual([none[i].status, none[i].stdout, none[i].stderr]);
+      expect(r.stdout + r.stderr).not.toContain("accepted (");
+      expect(r.stderr).not.toContain("note:");
+      const j = em([...m, "--json"], dir);
+      expect([j.status, j.stdout, j.stderr], m.join(" ") + " --json").toEqual([noneJson[i].status, noneJson[i].stdout, noneJson[i].stderr]);
+    });
+    // The text a project saw before 1.25.0, spelled out.
+    expect(none[0].stdout).toBe("");
+    expect(none[0].stderr.split("\n")).toHaveLength(3);
+    expect(none[1].stdout.split("\n").slice(-3)).toEqual([
+      "",
+      "1 shape finding(s) — fix each, or record it as `shape-accepted: <rule> <refs> — <reason>` in `.event-modeling.md` `## Decisions log` (advisory: exit 0)",
+      "",
+    ]);
+    expect(none[2].stdout).toBe('slice "create-class" is NOT ready-to-implement — blocked by: slice-ready-no-doc-bound\n');
+    // The JSON documents: exactly the pre-1.25.0 keys plus the new ones, all empty.
+    const [plain, shape, ready] = noneJson.map((r) => JSON.parse(r.stdout));
+    expect(Object.keys(plain)).toEqual(["validateSchemaVersion", "generator", "file", "ok", "summary", "diagnostics", "accepted", "acceptedNotes"]);
+    expect(plain.summary).toEqual({ errors: 0, warnings: 2, total: 2, accepted: 0 });
+    expect([plain.accepted, plain.acceptedNotes]).toEqual([[], []]);
+    expect(Object.keys(shape)).toEqual(["shapeSchemaVersion", "generator", "file", "clean", "modelErrors", "summary", "staleWaivers", "acceptedNotes", "rules"]);
+    expect(shape.summary).toEqual({ findings: 1, waived: 0, accepted: 0, rules: shapeRuleCodes().length });
+    expect(shape.acceptedNotes).toEqual([]);
+    for (const rule of shape.rules) {
+      expect(Object.keys(rule)).toEqual(["code", "title", "docAnchor", "count", "findings", "waived", "accepted"]);
+      expect(rule.accepted).toEqual([]);
+    }
+    expect(Object.keys(shape.rules.find((x: { code: string }) => x.code === RULE).findings[0])).toEqual(["message", "line", "refs"]);
+    expect(Object.keys(ready)).toEqual([
+      "validateSliceReadySchemaVersion", "generator", "file", "sliceKey", "gates", "continuationOf", "reviewSkipped", "ready", "blockedBy", "diagnostics", "advisories", "accepted", "acceptedNotes",
+    ]);
+    expect([ready.accepted, ready.acceptedNotes]).toEqual([[], []]);
+  }, 120_000);
+
+  it("a state file that describes another model file is not read", () => {
+    stateFile(ACCEPT);
+    writeFileSync(join(dir, "crud-asis.em"), CRUD);
+    const r = em(["validate", "crud-asis.em"], dir);
+    expect(r.stderr).toContain("3 consecutive State Change slices");
+    expect(r.stdout).toBe("");
+  }, 30_000);
+});
+
 describe("em engagement plan pre-flight lists shape findings (plan schema 1.3)", () => {
   function input(file: string): EngagementModelInput {
     const source = readFileSync(file, "utf8");
@@ -185,7 +400,32 @@ describe("em engagement plan pre-flight lists shape findings (plan schema 1.3)",
     expect(p.preflight.filter((f) => f.kind === "shape").map((f) => [f.subject, f.slices])).toEqual([["timeline-entity-clustered", ["create-class", "rename-class"]]]);
     expect(formatEngagementPlanText(p)).toContain("shape: shape lint timeline-entity-clustered fires on 2 of the engagement's slices");
     expect(mk("price", ["set-price"]).preflight.filter((f) => f.kind === "shape")).toEqual([]);
-    expect(formatEngagementPlanText(p)).toContain("pre-flight does not read the log");
+    expect(formatEngagementPlanText(p)).toContain("pre-flight reads the log, and an accepted finding is not listed");
+  });
+
+  it("GH #595: pre-flight reads the Decisions log — an accepted shape finding raises no `shape` finding; a partly covering bullet changes nothing", () => {
+    const file = join(dir, "crud.em");
+    mkdirSync(join(dir, "engagements"), { recursive: true });
+    const r = buildNewEngagement(input(file), { slug: "crud", selector: { kind: "slices", keys: ["create-class", "rename-class", "class-list"] }, parallel: 3, createdBy: null, tracking: null, created: "2026-10-18" });
+    if (!r.ok) throw new Error(r.message);
+    writeFileSync(engagementPath(file, "crud"), r.text);
+    const shapeOf = () => {
+      const p = engagementPlanFor(input(file), "crud");
+      if (!p.ok) throw new Error(p.message);
+      return { plan: p.plan, shape: p.plan.preflight.filter((f) => f.kind === "shape").map((f) => f.subject) };
+    };
+    const before = shapeOf();
+    expect(before.shape).toEqual(["timeline-entity-clustered"]);
+    const state = (bullet: string) => writeFileSync(join(dir, ".event-modeling.md"), `- **Model file:** \`crud.em\`\n\n## Decisions log\n${bullet}\n`);
+    state("- 2026-10-18: shape-accepted: timeline-entity-clustered create-class rename-class — the third slice is not covered");
+    expect(shapeOf().shape).toEqual(["timeline-entity-clustered"]);
+    state("- 2026-10-18: shape-accepted: timeline-entity-clustered create-class rename-class retire-class — one entity, CRUD on purpose");
+    const after = shapeOf();
+    expect(after.shape).toEqual([]);
+    expect(formatEngagementPlanText(after.plan)).not.toContain("shape lint");
+    // nothing else in the plan moves: same holds, same other pre-flight findings
+    expect(after.plan.preflight).toEqual(before.plan.preflight.filter((f) => f.kind !== "shape"));
+    expect(after.plan.slices.map((s) => [s.key, s.planHeld])).toEqual(before.plan.slices.map((s) => [s.key, s.planHeld]));
   });
 
   it("slice-outside-storyline surfaces as a pre-flight shape finding and in --shape output", () => {

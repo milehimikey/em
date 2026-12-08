@@ -127,16 +127,23 @@ message, line, refs, `usageCategory`). This is the tool to reach for first — i
 that still returns a useful document when the model has errors.
 
 With `shape: true` (GH #282) the same tool returns the document `em validate <file> --shape --json`
-prints instead: `shapeSchemaVersion` `1.0`, one entry per shape-family lint with its `findings` (message,
-line, refs) and `waived` arrays, never a failure. `waiveFile` (a path; only with `shape`) baselines
+prints instead: `shapeSchemaVersion` `1.1`, one entry per shape-family lint with its `findings` (message,
+line, refs), `waived` and `accepted` arrays, never a failure. `waiveFile` (a path; only with `shape`) baselines
 accepted slice keys, as `--waive-file` does. See [cli.md](cli.md#--shape-gh-282).
+
+Both documents read the `shape-accepted:` / `accepted:` bullets of `.event-modeling.md`
+`## Decisions log` beside the model, as the CLI does (GH #595,
+[validation.md](validation.md#accepted-findings)): an accepted finding is listed under `accepted`
+and not counted, and a bullet that does nothing is listed under `acceptedNotes` (there is no
+stderr here, so that array is where a stale bullet shows).
 
 ### `slice_ready`
 
 Same document as `em validate <file> --slice-ready <sliceKey> --json`: the 6 named gates (doc
 bound, frontmatter usable, status `ready-to-implement`, recorded `ratifiedBy`, no unchecked Open Questions,
 current contract for a public-touching slice — MIL-238), the
-overall `ready` boolean, and the diagnostics behind it. An unknown `sliceKey` is **not** a tool
+overall `ready` boolean, and the diagnostics behind it. A finding accepted in the Decisions log
+(GH #595) is listed under `accepted`, not under `diagnostics`, and never gates. An unknown `sliceKey` is **not** a tool
 error here — it's represented in the document itself (`gates: null`, `ready: false`, a
 `slice-ready-unknown-slice` diagnostic), exactly like the CLI's own `--json` output.
 `continuationOf` (MIL-208) is non-null when `sliceKey` names a continuation slice (an

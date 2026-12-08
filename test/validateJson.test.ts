@@ -67,7 +67,7 @@ describe("buildValidateJson", () => {
     expect(doc.generator).toEqual({ name: "@milehimikey/em", version: expect.any(String) });
     expect(doc.file).toBe("clean.em");
     expect(doc.ok).toBe(true);
-    expect(doc.summary).toEqual({ errors: 0, warnings: 0, total: 0 });
+    expect(doc.summary).toEqual({ errors: 0, warnings: 0, total: 0, accepted: 0 });
     expect(doc.diagnostics).toEqual([]);
   });
 

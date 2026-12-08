@@ -96,8 +96,9 @@ base is `main`), and every held slice with its reason (`not-ready`,
 #239): the model-wide gaps the engagement's slices share — a `repeated-invariant` with no single
 enforcing slice, an `event-without-tag` whose consistency boundary is undeclared, a
 `shared-trigger` (one `ui`, two slices, no endpoint owner), a `doc-model-mismatch`, a `shape` (a
-`em validate --shape` lint fires on the slices; the answer is a `shape-accepted: <rule> <refs> —
-<reason>` bullet in `.event-modeling.md` `## Decisions log`, or a model fix). The plan may
+`em validate --shape` lint fires on the slices; the answer is a model fix, or a `shape-accepted:
+<rule> <refs> — <reason>` bullet in `.event-modeling.md` `## Decisions log`. The plan reads the
+log, so an accepted finding is not listed; one that is listed has no bullet covering it yet). The plan may
 also print a **`reviewed, not yet ratified` block**: the engagement's slices whose doc is still
 `reviewed`, with the exact `em slice ratify` batch command (and one single command per
 public-touching slice, which needs a meaning flag). Show it to the human as the handoff step

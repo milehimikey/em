@@ -432,10 +432,10 @@ describe("em validate --json (CLI, MIL-128)", () => {
     const r = em(["validate", "clean.em", "--json"], dir);
     expect(r.status).toBe(0);
     const doc = JSON.parse(r.stdout);
-    expect(doc.validateSchemaVersion).toBe("1.0");
+    expect(doc.validateSchemaVersion).toBe("1.1");
     expect(doc.file).toBe("clean.em");
     expect(doc.ok).toBe(true);
-    expect(doc.summary).toEqual({ errors: 0, warnings: 0, total: 0 });
+    expect(doc.summary).toEqual({ errors: 0, warnings: 0, total: 0, accepted: 0 });
     expect(doc.diagnostics).toEqual([]);
   });
 
@@ -780,7 +780,7 @@ describe("em validate --slice-ready (CLI, MIL-87)", () => {
     const r = em(["validate", "ready.em", "--slice-ready", "ready-slice", "--json"], readyDir);
     expect(r.status).toBe(0);
     const doc = JSON.parse(r.stdout);
-    expect(doc.validateSliceReadySchemaVersion).toBe("1.5");
+    expect(doc.validateSliceReadySchemaVersion).toBe("1.6");
     expect(doc.sliceKey).toBe("ready-slice");
     expect(doc.gates).toEqual({
       docBound: true,

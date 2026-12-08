@@ -22,6 +22,7 @@ import { Element, NormalizedModel } from "../model/model.js";
 import { RefsResult } from "../model/refs.js";
 import { SliceReadyGates } from "../catalog/sliceReadyValidate.js";
 import type { ShapeReport } from "../cli/shape.js";
+import type { AcceptedFinding, AcceptedNote } from "../catalog/acceptedFindings.js";
 import { GENERATOR_NAME, GENERATOR_VERSION } from "./json.js";
 
 /** `serializeDiagnostic()`'s shape plus `usageCategory`, looked up from `RULES` — every
@@ -32,22 +33,49 @@ function serializeDiagnosticWithUsage(d: Diagnostic) {
   return { ...serializeDiagnostic(d), usageCategory: RULES[d.code as RuleCode].usageCategory };
 }
 
+/** GH #595: one accepted finding as every `em validate --json` document lists it — the diagnostic
+ *  as it would otherwise have been reported, `accepted: true`, and the Decisions-log bullet(s) of
+ *  `.event-modeling.md` that accept it (`line` is the bullet's line in that file). */
+function serializeAccepted(a: AcceptedFinding) {
+  return {
+    ...serializeDiagnosticWithUsage(a.diagnostic),
+    accepted: true as const,
+    acceptedBy: a.acceptedBy.map((b) => ({ line: b.line, date: b.date, reason: b.reason })),
+  };
+}
+
+/** GH #595: one accepted bullet that did nothing (`kind`: `unparseable`, `unknown-rule`,
+ *  `rule-not-acceptable` or `stale`). Informational: it never changes `ok`, `ready` or `clean`. */
+function serializeAcceptedNote(n: AcceptedNote) {
+  return { kind: n.kind, line: n.line, text: n.text, rule: n.rule, refs: n.refs, message: n.message };
+}
+
 // 1.0 (MIL-128): initial shape.
-export const VALIDATE_SCHEMA_VERSION = "1.0";
+// 1.1 (GH #595, 1.25.0): accepted findings. A finding accepted by a `shape-accepted:` / `accepted:`
+// bullet in `.event-modeling.md` `## Decisions log` is no longer in `diagnostics` and no longer
+// counted in `summary.warnings` / `summary.total`; it is listed in the new top-level `accepted[]`
+// (the diagnostic's own fields plus `accepted: true` and `acceptedBy: [{ line, date, reason }]`)
+// and counted in the new `summary.accepted`. New top-level `acceptedNotes[]` lists the accepted
+// bullets that did nothing (`{ kind, line, text, rule, refs, message }`, `kind` one of
+// `unparseable` | `unknown-rule` | `rule-not-acceptable` | `stale`); it never changes `ok`. With
+// no state file or no accepted bullet both arrays are `[]` and `summary.accepted` is 0. Additive-only.
+export const VALIDATE_SCHEMA_VERSION = "1.1";
 
 /** Build the plain `em validate <file> --json` document — the serialized diagnostics array
  *  (stable `code`s, `refs`, line numbers, `usageCategory`) plus a pass/fail summary. Works on
  *  a model with errors; `ok` mirrors `!hasErrors(diagnostics)`, the same predicate that gates
  *  `em validate`'s exit code. */
-export function buildValidateJson(file: string, diagnostics: Diagnostic[]): string {
+export function buildValidateJson(file: string, diagnostics: Diagnostic[], accepted: AcceptedFinding[] = [], acceptedNotes: AcceptedNote[] = []): string {
   const errors = diagnostics.filter((d) => d.severity === "error").length;
   const doc = {
     validateSchemaVersion: VALIDATE_SCHEMA_VERSION,
     generator: { name: GENERATOR_NAME, version: GENERATOR_VERSION },
     file,
     ok: errors === 0,
-    summary: { errors, warnings: diagnostics.length - errors, total: diagnostics.length },
+    summary: { errors, warnings: diagnostics.length - errors, total: diagnostics.length, accepted: accepted.length },
     diagnostics: diagnostics.map(serializeDiagnosticWithUsage),
+    accepted: accepted.map(serializeAccepted),
+    acceptedNotes: acceptedNotes.map(serializeAcceptedNote),
   };
   return JSON.stringify(doc, null, 2);
 }
@@ -77,7 +105,14 @@ export function buildValidateJson(file: string, diagnostics: Diagnostic[]): stri
 // order; `[]` exactly when `ready` is true. `ready` can be false with every gate true (a
 // `both-ends-of-a-flow/*` warning on one of the slice's own elements, by design); this names the
 // blocker instead of leaving it to be inferred from `gates`. Additive-only.
-export const VALIDATE_SLICE_READY_SCHEMA_VERSION = "1.5";
+// 1.6 (GH #595, 1.25.0): top-level `accepted[]` — the findings concerning this slice that a
+// `shape-accepted:` / `accepted:` bullet in `.event-modeling.md` `## Decisions log` accepts (the
+// diagnostic's own fields plus `accepted: true` and `acceptedBy: [{ line, date, reason }]`). They
+// are no longer in `diagnostics` / `advisories` and never gate `ready` or appear in `blockedBy`.
+// Top-level `acceptedNotes[]` — the accepted bullets naming a ref under this slice that did
+// nothing (`{ kind, line, text, rule, refs, message }`); informational, never a gate. Both are
+// `[]` with no state file or no accepted bullet. Additive-only.
+export const VALIDATE_SLICE_READY_SCHEMA_VERSION = "1.6";
 
 /** Build the `em validate <file> --slice-ready <key> --json` document — the machine verdict
  *  replacing the two hand-parsed English sentences ("is ready-to-implement" /
@@ -102,6 +137,8 @@ export function buildSliceReadyJson(
   reviewSkipped: string | null = null,
   advisories: Diagnostic[] = [],
   blockedBy: string[] = [],
+  accepted: AcceptedFinding[] = [],
+  acceptedNotes: AcceptedNote[] = [],
 ): string {
   const doc = {
     validateSliceReadySchemaVersion: VALIDATE_SLICE_READY_SCHEMA_VERSION,
@@ -115,6 +152,8 @@ export function buildSliceReadyJson(
     blockedBy,
     diagnostics: diagnostics.map(serializeDiagnosticWithUsage),
     advisories: advisories.map(serializeDiagnosticWithUsage),
+    accepted: accepted.map(serializeAccepted),
+    acceptedNotes: acceptedNotes.map(serializeAcceptedNote),
   };
   return JSON.stringify(doc, null, 2);
 }
@@ -211,9 +250,17 @@ export function buildValidateListJson(file: string, markers: MarkerEntry[], diag
 // `staleWaivers` lists waive-file lines that excused nothing (stale key or unknown rule code).
 // `modelErrors` is the count of error diagnostics elsewhere in the model (shape output is
 // incomplete while it is non-zero). Advisory: the exit code is 0 whatever the content.
-export const VALIDATE_SHAPE_SCHEMA_VERSION = "1.0";
+// 1.1 (GH #595, 1.25.0): accepted findings. Each rule gains `accepted[]` — its findings that a
+// `shape-accepted:` / `accepted:` bullet in `.event-modeling.md` `## Decisions log` accepts and no
+// waiver excuses (`{ message, line, refs, accepted: true, acceptedBy: [{ line, date, reason }] }`).
+// They are not in `findings`, not in `count`, and do not make `clean` false; `summary.accepted`
+// totals them. Each `waived[]` entry gains `accepted: boolean` — whether a bullet accepts it too
+// (a waive file silences the count, the bullet is the record). New top-level `acceptedNotes[]`
+// lists the accepted bullets that did nothing (`{ kind, line, text, rule, refs, message }`).
+// Additive-only.
+export const VALIDATE_SHAPE_SCHEMA_VERSION = "1.1";
 
-export function buildShapeJson(file: string, report: ShapeReport, modelErrors: number): string {
+export function buildShapeJson(file: string, report: ShapeReport, modelErrors: number, acceptedNotes: AcceptedNote[] = []): string {
   const ser = (d: Diagnostic) => ({ message: d.message, line: d.line ?? null, refs: d.refs ?? [] });
   const doc = {
     shapeSchemaVersion: VALIDATE_SHAPE_SCHEMA_VERSION,
@@ -221,15 +268,21 @@ export function buildShapeJson(file: string, report: ShapeReport, modelErrors: n
     file,
     clean: report.findings === 0,
     modelErrors,
-    summary: { findings: report.findings, waived: report.waived, rules: report.rules.length },
+    summary: { findings: report.findings, waived: report.waived, accepted: report.accepted, rules: report.rules.length },
     staleWaivers: report.staleWaivers,
+    acceptedNotes: acceptedNotes.map(serializeAcceptedNote),
     rules: report.rules.map((r) => ({
       code: r.code,
       title: r.title,
       docAnchor: r.docAnchor,
       count: r.findings.length,
       findings: r.findings.map(ser),
-      waived: r.waived.map(ser),
+      waived: r.waived.map((d) => ({ ...ser(d), accepted: report.acceptedWaived.has(d) })),
+      accepted: r.accepted.map((a) => ({
+        ...ser(a.diagnostic),
+        accepted: true as const,
+        acceptedBy: a.acceptedBy.map((b) => ({ line: b.line, date: b.date, reason: b.reason })),
+      })),
     })),
   };
   return JSON.stringify(doc, null, 2);

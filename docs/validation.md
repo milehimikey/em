@@ -333,13 +333,88 @@ model or accepted by one bullet in `.event-modeling.md` `## Decisions log`,
 - 2026-10-18: shape-accepted: <rule> <refs> — <reason>
 ```
 
+`em validate` reads these bullets ([Accepted findings](#accepted-findings), GH #595): an accepted
+finding is listed in an `accepted` block, apart from the findings, and is not counted, so the gate's
+re-run reports `ok — no shape findings` once every finding is fixed or accepted.
+
 The gate passes only when **every remaining finding, waived or not,** has such a bullet: a
 `--waive-file <path>` baseline (lines `<rule-code> <slice-key>`, or a bare `<slice-key>` for all shape rules
 on that key) only silences the CLI count for an estate that carries shapes it has decided to keep; it is
-never a substitute for the record. The skill refuses to move to the slice phase otherwise. `em engagement plan` lists the same findings on the engagement's slices in its pre-flight.
+never a substitute for the record. A finding that is both waived and accepted stays under `waived`, and
+`--json` marks it `accepted: true` there, so the gate can check the record for waived findings too.
+The skill refuses to move to the slice phase otherwise. `em engagement plan` lists the findings that are
+not accepted on the engagement's slices in its pre-flight.
 A rule joins the family by registering `family: "shape"`; today that includes `timeline-entity-clustered`,
 `slice-outside-storyline`, `automation-split-by-outcome`, `retry-slice-of`, `view-lookup-source`,
 `storyline-reads-without-after` and `again-restates-sources`.
+
+### Accepted findings
+
+A finding the model's owners decide to keep is recorded as one bullet in the `## Decisions log`
+section of the model's `.event-modeling.md` (GH #595):
+
+```
+- 2026-10-18: shape-accepted: timeline-entity-clustered create-class rename-class retire-class — one entity, CRUD on purpose
+- 2026-10-18: accepted: slice-outside-storyline nightly-import — a utility slice, not part of a story
+```
+
+`em validate` (plain, `--shape` and `--slice-ready`), the MCP `validate` and `slice_ready` tools
+and the `em engagement plan` pre-flight read these bullets. An accepted finding is still listed,
+in its own `accepted` block, but it is not a warning any more: it is not printed with the
+diagnostics, not counted in any total, does not make `--shape` unclean, raises no pre-flight
+`shape` finding and never gates `--slice-ready`.
+
+**The bullet.** Only bullets under `## Decisions log` (up to the next heading) are read. After the
+`- ` of the bullet:
+
+```
+<YYYY-MM-DD>: shape-accepted: <rule> <ref> [<ref> …] — <reason>
+<YYYY-MM-DD>: accepted: <rule> <ref> [<ref> …] — <reason>
+```
+
+| Part | Rule |
+|---|---|
+| date | `YYYY-MM-DD` followed by `:`. Required (it is what makes the bullet a Decisions-log entry `em changelog` reads). |
+| keyword | `shape-accepted:` or `accepted:`. The two mean the same. Any letter case; the keyword may be bold or in backticks (`**shape-accepted:**`). A bullet whose text does not start with one of them is an ordinary decision and is ignored. |
+| `<rule>` | The rule code, exactly as `em validate --json` prints it in `code` (case included). |
+| `<ref>` | One or more refs, separated by spaces and/or commas. Each is a ref of the finding (`refs` in `--json`) or a slice key above it. Matched exactly, case included. |
+| separator | An em dash `—` or en dash `–` (spaces around it optional), or ` - ` / ` -- ` with a space on both sides. The first one ends the refs. |
+| `<reason>` | Everything after the separator. Required. Indented continuation lines below the bullet belong to it. |
+
+`<rule>` and each `<ref>` may be wrapped in backticks or quotes; a trailing comma is dropped.
+
+**The match** is the `--waive-file` match. A finding is accepted when a bullet names its rule
+code and **every** one of the finding's refs is a listed ref or lies under one (`create-class`
+covers `create-class` and `create-class/command.create-class`, never `create-classes`). Several
+bullets of the same rule can cover one finding between them. A finding with no refs is never
+accepted. Listing more refs than the finding has is harmless.
+
+**Which rules can be accepted.** The shape family (every rule that `em validate --shape` lists),
+plus any rule whose registry entry is marked `acceptable`; none is today. No other rule can be
+accepted, and an error never can: a bullet naming such a rule has no effect and is reported.
+
+**Bullets that do nothing** are printed on stderr as `note:` lines and listed in `--json` under
+`acceptedNotes`. They are notes, not diagnostics: they are not warnings, are not counted and never
+change an exit code.
+
+| `kind` | Meaning | What to do |
+|---|---|---|
+| `stale` | The bullet is well formed but covers no current finding: the finding was fixed, a slice was renamed, or the refs do not cover every ref of the finding. | Remove the bullet, or correct its refs (copy them from the finding's `refs`). |
+| `unknown-rule` | `<rule>` is not a rule code. | Correct the code. |
+| `rule-not-acceptable` | `<rule>` is a rule that cannot be accepted. | Fix the finding; remove the bullet. |
+| `unparseable` | The bullet starts with the keyword but has no date, no rule, no refs or no reason. | Rewrite it in the form above. |
+
+`--slice-ready` reports only the notes of bullets that list a ref under that slice; plain
+`em validate` and `--shape` report all of them.
+
+**Where the file is.** `.event-modeling.md` in the directory of the model file given to the
+command; a split model's storyline files belong to their root model file and share its state file.
+When the state file's `Model file:` names a different `.em` file in that directory (a scratch copy
+beside the model), its bullets are not read for that other file. With no state file, or no
+accepted bullet, the text output is what it was before 1.25.0 and the JSON documents differ only by
+empty `accepted` / `acceptedNotes` arrays and an `accepted` count of 0.
+
+`--strict` does not un-accept a finding: acceptance is applied first, and what is left is promoted.
 
 `command-second-intent` (GH #286) is an advisory lint for a command carrying a second intent:
 it fires when a command has at least 2 invariants (model-declared, or from its bound slice doc

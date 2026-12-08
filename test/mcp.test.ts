@@ -387,13 +387,44 @@ describe("validate tool", () => {
     const { result } = await callJson(client, "validate", { file: crud, shape: true });
     expect((result.content[0] as { text: string }).text + "\n").toBe(em(["validate", crud, "--shape", "--json"], dir).stdout);
     const doc = JSON.parse((result.content[0] as { text: string }).text);
-    expect(doc.shapeSchemaVersion).toBe("1.0");
+    expect(doc.shapeSchemaVersion).toBe("1.1");
     expect(doc.summary.findings).toBe(1);
     const waive = join(dir, "shape.waive");
     writeFileSync(waive, "create-class\nrename-class\nretire-class\n");
     const waived = await callJson(client, "validate", { file: crud, shape: true, waiveFile: waive });
     expect(waived.doc.summary).toMatchObject({ findings: 0, waived: 1 });
     expect((await callJson(client, "validate", { file: crud, waiveFile: waive })).result.isError).toBe(true);
+  });
+
+  it("reads the accepted bullets of the state file beside the model, byte-identical to the CLI (GH #595)", async () => {
+    const sub = join(dir, "accepted-model");
+    mkdirSync(sub, { recursive: true });
+    const crud = join(sub, "crud.em");
+    writeFileSync(
+      crud,
+      ["Create", "Rename", "Retire"].map((n) => `slice "${n} Class" {\n  command ${n} Class\n  event Class ${n}d @Catalog\n}\n`).join("") +
+        'slice "Class List" {\n  view Class List from "Class Created", "Class Renamed", "Class Retired"\n  ui Class Screen\n}\n' +
+        'slice "Set Price" {\n  command Set Price\n  event Price Set @Pricing\n}\n',
+    );
+    writeFileSync(
+      join(sub, ".event-modeling.md"),
+      "- **Model file:** `crud.em`\n\n## Decisions log\n" +
+        "- 2026-10-18: shape-accepted: timeline-entity-clustered create-class rename-class retire-class — one entity\n" +
+        "- 2026-10-18: accepted: retry-slice-of set-price — stale\n",
+    );
+    const text = async (tool: string, args: Record<string, unknown>) => ((await callJson(client, tool, args)).result.content[0] as { text: string }).text;
+    const plain = await text("validate", { file: crud });
+    expect(plain + "\n").toBe(em(["validate", crud, "--json"], dir).stdout);
+    expect(JSON.parse(plain).summary).toMatchObject({ accepted: 1 });
+    expect(JSON.parse(plain).accepted.map((a: { code: string; accepted: boolean }) => [a.code, a.accepted])).toEqual([["timeline-entity-clustered", true]]);
+    expect(JSON.parse(plain).acceptedNotes.map((n: { kind: string }) => n.kind)).toEqual(["stale"]);
+    const shape = await text("validate", { file: crud, shape: true });
+    expect(shape + "\n").toBe(em(["validate", crud, "--shape", "--json"], dir).stdout);
+    expect(JSON.parse(shape)).toMatchObject({ clean: true, summary: { findings: 0, accepted: 1 } });
+    const ready = await text("slice_ready", { file: crud, sliceKey: "create-class" });
+    expect(ready + "\n").toBe(em(["validate", crud, "--slice-ready", "create-class", "--json"], dir).stdout);
+    expect(JSON.parse(ready).accepted.map((a: { code: string }) => a.code)).toEqual(["timeline-entity-clustered"]);
+    expect(JSON.parse(ready).diagnostics.map((d: { code: string }) => d.code)).not.toContain("timeline-entity-clustered");
   });
 
   it("a missing file is a tool error, not a crash", async () => {
