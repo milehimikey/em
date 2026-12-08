@@ -537,7 +537,7 @@ describe("export_model tool", () => {
     const modelFile = join(reviewedDocDir, "reviewed.em");
     const { result, doc } = await callJson(client, "export_model", { file: modelFile });
     expect(result.isError).toBeFalsy();
-    expect(doc.schemaVersion).toBe("1.23");
+    expect(doc.schemaVersion).toBe("1.24");
     expect(doc.model.slices[0].doc).toMatchObject({
       found: true,
       status: "reviewed",
@@ -1296,6 +1296,26 @@ describe("api_check tool (MIL-237)", () => {
     const cli = em(["api", "check", file, "--json"], exampleDir);
     expect(cli.status).toBe(0);
     expect(cli.stdout).toBe(mcpText + "\n");
+  });
+
+  // GH #611: the namespace is in the model, so the tool needs no input to agree with the CLI.
+  it("reads a header `namespace` clause from the model: a contract generated with it is current, one generated before it is stale", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "em-mcp-api-namespace-"));
+    try {
+      const body = `slice "S" {\n  command Run Job public { jobId: uuid }\n  event Job Ran @Ops\n}\n`;
+      const file = join(dir, "ops.em");
+      writeFileSync(file, `model "Operations"\n${body}`);
+      expect(em(["api", "generate", "ops.em"], dir).status).toBe(0);
+      writeFileSync(file, `model "Operations" namespace "OperationsApi"\n${body}`);
+      expect((await callJson(client, "api_check", { file })).doc).toMatchObject({ current: false });
+      expect(em(["api", "generate", "ops.em"], dir).status).toBe(0);
+      expect(readFileSync(join(dir, "contracts", "operations.tsp"), "utf8")).toContain("\nnamespace OperationsApi {\n");
+      const { result, doc } = await callJson(client, "api_check", { file });
+      expect(result.isError).toBeFalsy();
+      expect(doc).toMatchObject({ current: true, changes: [] });
+    } finally {
+      rmTemp(dir);
+    }
   });
 
   it("with `base`: byte-identical to `em api check --base <rev> --json`, a stale contract stays inside the document", async () => {

@@ -3,7 +3,7 @@
 //
 // Grammar (whitespace-tolerant, `#` starts a comment):
 //
-//   model "Name" [owner "Team"[, "Team 2" ...]]
+//   model "Name" [owner "Team"[, "Team 2" ...]] [namespace "TypeSpecNamespace"]
 //   persona Name
 //   context Name
 //   storyline "Name" [source "url"] [after "Other"] {   # groups the slices inside it (GH #277)
@@ -86,6 +86,7 @@ export function parse(source: string): ModelNode {
     scalars: [],
     enums: [],
     owner: [],
+    namespace: null,
   };
 
   const rawLines = source.split(/\r?\n/);
@@ -418,6 +419,7 @@ export function parse(source: string): ModelNode {
         const header = parseModelHeader(remainder, lineNo);
         model.name = header.name;
         model.owner = header.owner;
+        model.namespace = header.namespace;
         model.nameDeclared = true;
         break;
       }
@@ -577,34 +579,126 @@ export function parse(source: string): ModelNode {
 }
 
 /**
- * `model "Name" [owner "Team"[, "Team 2" …]]` (MIL-235). The `owner` clause is only recognized
- * AFTER the name — immediately after a quoted name's closing quote, or anywhere in an unquoted
- * one (`model Checkout owner "Storefront team"`) — so a quoted name that merely contains the
- * word (`model "Owner Portal"`) is never split. Owners are free quoted text, kept as written:
- * the handle shape (`@org/team`) is MIL-234's to define, not the parser's. Anything after a
- * quoted name that is NOT an `owner` clause keeps the pre-1.14 behaviour (the whole remainder
- * is the name) so no model that parsed before parses differently now.
+ * `model "Name" [owner "Team"[, "Team 2" …]] [namespace "Name"]` (MIL-235, GH #611). A clause is
+ * only recognized AFTER the name — immediately after a quoted name's closing quote, or anywhere
+ * in an unquoted one (`model Checkout owner "Storefront team"`) — so a quoted name that merely
+ * contains a clause word (`model "Owner Portal"`, `model "Namespace Tools"`) is never split.
+ * The two clauses are read left to right, each at most once, in either order. Owners are free
+ * quoted text, kept as written: the handle shape (`@org/team`) is MIL-234's to define, not the
+ * parser's. `namespace` is the TypeSpec namespace `em api generate` writes instead of the model
+ * name; it must be a legal one (`parseNamespaceValue`). Anything after a quoted name that is NOT
+ * a clause keeps the pre-1.14 behaviour (the whole remainder is the name) so no model that
+ * parsed before parses differently now.
  */
-function parseModelHeader(remainder: string, line: number): { name: string; owner: string[] } {
+function parseModelHeader(
+  remainder: string,
+  line: number,
+): { name: string; owner: string[]; namespace: string | null } {
+  const plain = { name: unquote(remainder), owner: [] as string[], namespace: null };
   let nameEnd = 0;
   if (remainder.startsWith('"')) {
     const close = matchQuote(remainder, 0);
-    if (close < 0) return { name: unquote(remainder), owner: [] };
+    if (close < 0) return plain;
     nameEnd = close + 1;
   }
-  const tail = remainder.slice(nameEnd);
-  if (nameEnd > 0 && !/^\s+owner\s+"/.test(tail)) return { name: unquote(remainder), owner: [] };
-  const clause = extractQuotedListClause(tail, "owner", "owner", line);
-  if (!clause) return { name: unquote(remainder), owner: [] };
-  if (nameEnd > 0 && clause.rest.length > 0) {
-    throw new ParseError(`unrecognized text after the \`owner\` clause: '${clause.rest}'`, line);
+  // Where the first clause starts: right after a quoted name, or at the first clause keyword
+  // of an unquoted one.
+  let at: number;
+  if (nameEnd > 0) {
+    if (!/^\s+(?:owner|namespace)\s+"/.test(remainder.slice(nameEnd))) return plain;
+    at = nameEnd;
+  } else {
+    const first = remainder.match(/(?:^|\s)(?:owner|namespace)\s+(?=")/);
+    if (!first || first.index === undefined) return plain;
+    at = first.index;
   }
-  const owner = clause.values.map((v) => v.trim());
-  if (owner.some((o) => o.length === 0)) {
+  const prefix = remainder.slice(0, at);
+  let owner: string[] | null = null;
+  let namespace: string | null = null;
+  let last: "owner" | "namespace" = "owner";
+  for (;;) {
+    const kw = remainder.slice(at).match(/^\s*(owner|namespace)\s+(?=")/);
+    if (!kw) break;
+    const keyword = kw[1] as "owner" | "namespace";
+    if (keyword === "owner" ? owner !== null : namespace !== null) break; // a repeat is trailing junk
+    let idx = at + kw[0].length;
+    const values: string[] = [];
+    for (;;) {
+      const close = matchQuote(remainder, idx);
+      if (close < 0) throw new ParseError(`unterminated string literal in '${keyword}' clause`, line);
+      values.push(decodeQuoted(remainder.slice(idx + 1, close)));
+      idx = close + 1;
+      const comma = remainder.slice(idx).match(/^\s*,\s*(?=")/);
+      if (!comma) break;
+      idx += comma[0].length;
+    }
+    at = idx;
+    last = keyword;
+    if (keyword === "owner") {
+      owner = values.map((v) => v.trim());
+    } else {
+      if (values.length > 1) {
+        throw new ParseError("`namespace` takes one name — a model's contract has one namespace", line);
+      }
+      namespace = parseNamespaceValue(values[0], line);
+    }
+  }
+  const rest = remainder.slice(at).trim();
+  if (nameEnd > 0 && rest.length > 0) {
+    throw new ParseError(`unrecognized text after the \`${last}\` clause: '${rest}'`, line);
+  }
+  if (owner !== null && owner.some((o) => o.length === 0)) {
     throw new ParseError("`owner` needs a non-empty team name in every quoted entry", line);
   }
-  const name = unquote(nameEnd > 0 ? remainder.slice(0, nameEnd) : clause.rest);
-  return { name, owner };
+  // An unquoted name is the bare words around the clauses (text after them joins the name, as
+  // it has since 1.14).
+  const name = unquote(nameEnd > 0 ? prefix : `${prefix} ${rest}`.trim());
+  return { name, owner: owner ?? [], namespace };
+}
+
+/** Words TypeSpec reserves; none can be a namespace segment. From the TypeSpec language's
+ *  keyword and reserved-keyword lists. Matching is case-sensitive, as TypeSpec's is, so
+ *  `Model` and `Namespace` are legal. */
+const TYPESPEC_RESERVED_WORDS = new Set([
+  // keywords
+  "import", "model", "scalar", "namespace", "using", "op", "enum", "alias", "is", "interface",
+  "union", "projection", "else", "if", "dec", "fn", "const", "init", "extern", "extends", "true",
+  "false", "return", "void", "never", "unknown", "valueof", "typeof",
+  // reserved for future use
+  "statemachine", "macro", "package", "metadata", "env", "arg", "declare", "array", "struct",
+  "record", "module", "mod", "sym", "context", "prop", "property", "scenario", "pub", "sub",
+  "typeref", "trait", "this", "self", "super", "keyof", "with", "implements", "impl", "satisfies",
+  "flag", "auto", "partial", "private", "public", "protected", "internal", "sealed", "local",
+  "async",
+]);
+
+/**
+ * The value of a header `namespace "…"` clause (GH #611): one TypeSpec namespace name, written
+ * exactly as it will appear after `namespace` in the generated contract. One or more
+ * identifiers joined by dots (`OperationsApi`, `Acme.Operations`); each identifier is ASCII
+ * letters, digits and `_`, does not start with a digit, and is not a word TypeSpec reserves.
+ * The value is used as written — never re-cased — so what the model says is what the contract
+ * says. A parse error rather than a validate rule: nothing useful can be generated from a
+ * namespace TypeSpec would refuse.
+ */
+function parseNamespaceValue(raw: string, line: number): string {
+  const value = raw.trim();
+  const shape =
+    "a TypeSpec namespace name: identifiers of letters, digits and `_` (not starting with a digit), " +
+    'joined by dots, e.g. `namespace "OperationsApi"` or `namespace "Acme.Operations"`';
+  if (value.length === 0) throw new ParseError(`\`namespace\` needs ${shape}`, line);
+  const segments = value.split(".");
+  if (!segments.every((seg) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(seg))) {
+    throw new ParseError(`\`namespace "${value}"\` is not ${shape}`, line);
+  }
+  const reserved = segments.find((seg) => TYPESPEC_RESERVED_WORDS.has(seg));
+  if (reserved !== undefined) {
+    throw new ParseError(
+      `\`namespace "${value}"\` uses \`${reserved}\`, a word TypeSpec reserves — pick another name (TypeSpec is case-sensitive, so \`${reserved[0].toUpperCase()}${reserved.slice(1)}\` is fine)`,
+      line,
+    );
+  }
+  return value;
 }
 
 /**

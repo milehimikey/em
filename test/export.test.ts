@@ -32,7 +32,7 @@ describe("schema shape", () => {
   it("emits the top-level fields exactly", () => {
     const doc = docOf(STARTER_EM);
     expect(Object.keys(doc)).toEqual(["schemaVersion", "generator", "source", "model", "diagnostics"]);
-    expect(doc.schemaVersion).toBe("1.23"); // MIL-235: 1.14.0 release bump (consumes, owner)
+    expect(doc.schemaVersion).toBe("1.24"); // MIL-235: 1.14.0 release bump (consumes, owner)
     // generator.version is read from package.json at runtime — comparing against
     // the same file here means a release bump can never leave it stale.
     expect(doc.generator).toEqual({ name: "@milehimikey/em", version: PKG_VERSION });
@@ -251,7 +251,7 @@ slice "Orders Again" {
   it("lists `edges` after `arrows` on `model`, and exports `[]` for a model with no connections", () => {
     const doc = docOf(STARTER_EM);
     expect(Object.keys(doc.model)).toEqual([
-      "name", "key", "owner", "personas", "contexts", "hasAutomation", "version", "types", "scalars", "enums", "slices", "storylines", "storylineEdges", "arrows", "edges",
+      "name", "key", "owner", "namespace", "personas", "contexts", "hasAutomation", "version", "types", "scalars", "enums", "slices", "storylines", "storylineEdges", "arrows", "edges",
     ]);
     expect(docOf(`slice "Lonely" {
   event Nothing Happened
@@ -384,6 +384,14 @@ describe("nullable fields are explicit null, not omitted", () => {
     expect(el.consumes).toBeNull(); // MIL-235
     expect("consumes" in el).toBe(true);
     expect(doc.model.owner).toEqual([]); // MIL-235
+    expect(doc.model.namespace).toBeNull(); // GH #611
+    expect("namespace" in doc.model).toBe(true);
+    // GH #611: the header clause, as written; the model's name and key are untouched by it.
+    expect(docOf(`model "Operations" namespace "Acme.OperationsApi"\nslice "S" {\n  command Do Thing\n}`).model).toMatchObject({
+      name: "Operations",
+      key: "operations",
+      namespace: "Acme.OperationsApi",
+    });
   });
 
   it("emits null for a slice's source when absent", () => {
@@ -1103,7 +1111,7 @@ type Order { billing: Address }
   });
 
   it("bumps schemaVersion to 1.12 (MIL-208), additive over 1.11", () => {
-    expect(docOf(SRC).schemaVersion).toBe("1.23");
+    expect(docOf(SRC).schemaVersion).toBe("1.24");
   });
 });
 
@@ -1194,7 +1202,7 @@ type Ref { status: OrderStatus }
   });
 
   it("schemaVersion stays 1.21 — GH #478 rides GH #477's bump, same release (additive-only)", () => {
-    expect(docOf(SRC).schemaVersion).toBe("1.23");
+    expect(docOf(SRC).schemaVersion).toBe("1.24");
   });
 });
 

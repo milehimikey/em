@@ -26,6 +26,12 @@ import "./checkout.tsp";
 using Checkout;
 ```
 
+`Checkout` is the contract's namespace: the model name in PascalCase, or the name the model
+header sets with a [`namespace` clause](dsl.md#model-namespace) (`model "Operations" namespace
+"OperationsApi"` gives `using OperationsApi;`). Set the clause when the model name collides
+with a global declaration from another library the binding file imports. It is part of the
+model, not generator configuration, so the byte-compare below still holds.
+
 Everything downstream — routes, channels, envelopes, decorators — goes in that second file.
 The generated `.tsp` itself is never hand-edited, and `em` has no emitter config, template hook,
 or plugin system to make it emit differently for different teams (ruling on GH #443 ask 3: this

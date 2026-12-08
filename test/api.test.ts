@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { compile } from "../src/pipeline.js";
 import { buildApiContract, CONSUMER_TOLERANCE_SENTENCE } from "../src/emit/api.js";
 import { buildExportDoc } from "../src/emit/json.js";
+import { contractStatus } from "../src/catalog/apiFirst.js";
 import { contractPathFor, diffSurfaces, generateContract, surfaceOf, sourceLabelFor } from "../src/cli/api.js";
 import { API_CHECK_SCHEMA_VERSION } from "../src/emit/apiCheckJson.js";
 import { PUBLIC_SCALAR_TYPES } from "../src/model/model.js";
@@ -81,6 +82,41 @@ describe("header", () => {
   it("labels the source relative to the contract file's directory, so cwd never changes the text", () => {
     expect(sourceLabelFor("models/a/a.em", "models/a/contracts/a.tsp")).toBe("../a.em");
     expect(contractPathFor("models/a/a.em", "a")).toBe(join("models/a", "contracts", "a.tsp"));
+  });
+});
+
+describe("namespace (GH #611)", () => {
+  const BODY = `slice "S" {\n  command Run Job public { jobId: uuid }\n  view Jobs public { jobId: uuid }\n}\n`;
+
+  it("is the PascalCase model name with no clause — exactly as before", () => {
+    expect(generate(`model "Operations"\n${BODY}`).text).toContain("\nnamespace Operations {\n");
+    expect(generate(`model "order fulfilment 2"\n${BODY}`).text).toContain("\nnamespace OrderFulfilment2 {\n");
+    expect(generate(BODY).text).toMatch(/\nnamespace [A-Za-z0-9_]+ \{\n/);
+  });
+
+  it("is the header's `namespace` clause when there is one, as written, and nothing else in the file changes", () => {
+    const plain = generate(`model "Operations"\n${BODY}`).text;
+    const named = generate(`model "Operations" namespace "OperationsApi"\n${BODY}`).text;
+    expect(named).toContain("\nnamespace OperationsApi {\n");
+    expect(named).toBe(plain.replace("namespace Operations {", "namespace OperationsApi {"));
+    // Dotted, and not re-cased.
+    expect(generate(`model "Operations" namespace "acme.Operations_v2"\n${BODY}`).text).toContain("\nnamespace acme.Operations_v2 {\n");
+    // With `owner` on the same header, either side.
+    expect(generate(`model "Operations" owner "@acme/ops" namespace "OperationsApi"\n${BODY}`).text).toBe(named);
+    expect(generate(`model "Operations" namespace "OperationsApi" owner "@acme/ops"\n${BODY}`).text).toBe(named);
+  });
+
+  it("names the empty namespace of a model with no public element too", () => {
+    const { text } = generate(`model "Operations" namespace "OperationsApi"\nslice "S" {\n  command Do Thing\n}\n`);
+    expect(text.split("\n").at(-1)).toBe("namespace OperationsApi {}");
+  });
+
+  it("does not change the model key, so the contract path stays <modelDir>/contracts/<modelKey>.tsp", () => {
+    const src = `model "Operations" namespace "OperationsApi"\n${BODY}`;
+    const generated = generateContract(join("m", "ops.em"), src, compile(src));
+    expect(generated.modelKey).toBe("operations");
+    expect(generated.contractPath).toBe(join("m", "contracts", "operations.tsp"));
+    expect(generated.text).toContain("\nnamespace OperationsApi {\n");
   });
 });
 
@@ -1004,6 +1040,56 @@ function tmpMultiModelRepo(): string {
   return dir;
 }
 
+describe("em api generate / check (CLI): header namespace (GH #611)", () => {
+  it("generate, check, check --json and the --slice-ready contract gate all read the namespace from the model, with no flag", () => {
+    const dir = mkdtempSync(join(tmpdir(), "em-api-namespace-"));
+    const body = `slice "Run Job" {\n  ui Jobs Screen @Operator\n  command Run Job public { jobId: uuid }\n  event Job Ran @Ops public { jobId: uuid }\n}\n`;
+    try {
+      writeFileSync(join(dir, "ops.em"), `model "Operations"\n${body}`);
+      expect(em(["api", "generate", "ops.em"], dir).status).toBe(0);
+      const contractPath = join(dir, "contracts", "operations.tsp");
+      const before = readFileSync(contractPath, "utf8");
+      expect(before).toContain("\nnamespace Operations {\n");
+
+      // Adding the clause makes the committed contract stale — for every reader of it.
+      writeFileSync(join(dir, "ops.em"), `model "Operations" namespace "OperationsApi"\n${body}`);
+      const stale = em(["api", "check", "ops.em"], dir);
+      expect(stale.status).toBe(1);
+      expect(stale.stdout).toBe(`contract ${join("contracts", "operations.tsp")} is stale — run: em api generate ops.em\n`);
+      const source = readFileSync(join(dir, "ops.em"), "utf8");
+      const compiled = compile(source);
+      const gate = { file: join(dir, "ops.em"), source, diagnostics: compiled.diagnostics };
+      expect(contractStatus(compiled.model, compiled.refs, gate)).toEqual({ state: "stale", contractPath });
+
+      // Regenerating writes the same file — same name — with only the namespace line changed.
+      expect(em(["api", "generate", "ops.em"], dir).status).toBe(0);
+      expect(readFileSync(contractPath, "utf8")).toBe(before.replace("namespace Operations {", "namespace OperationsApi {"));
+      const current = em(["api", "check", "ops.em", "--json"], dir);
+      expect(current.status).toBe(0);
+      expect(JSON.parse(current.stdout)).toMatchObject({ current: true, contractPath: join("contracts", "operations.tsp") });
+      expect(contractStatus(compiled.model, compiled.refs, gate)).toEqual({ state: "current", contractPath });
+      expect(JSON.parse(em(["export", "ops.em"], dir).stdout).model).toMatchObject({ key: "operations", namespace: "OperationsApi" });
+    } finally {
+      rmTemp(dir);
+    }
+  });
+
+  it("a namespace TypeSpec would refuse is a parse error from validate, generate and check, and nothing is written", () => {
+    const dir = mkdtempSync(join(tmpdir(), "em-api-namespace-"));
+    try {
+      writeFileSync(join(dir, "ops.em"), `model "Operations" namespace "operations-api"\nslice "S" {\n  command Run Job public { jobId: uuid }\n}\n`);
+      for (const args of [["validate", "ops.em"], ["api", "generate", "ops.em"], ["api", "check", "ops.em"]]) {
+        const r = em(args, dir);
+        expect(r.status, args.join(" ")).not.toBe(0);
+        expect(r.stderr, args.join(" ")).toContain('line 1: `namespace "operations-api"` is not a TypeSpec namespace name');
+      }
+      expect(existsSync(join(dir, "contracts"))).toBe(false);
+    } finally {
+      rmTemp(dir);
+    }
+  });
+});
+
 describe("em api generate / check (CLI): identity scalars (GH #477)", () => {
   it("generate writes the extends line for a declared identity scalar via the real CLI; check reports current and --base reports the uuid -> OrderId change breaking", () => {
     const dir = mkdtempSync(join(tmpdir(), "em-api-scalar-"));
@@ -1358,6 +1444,19 @@ describe.skipIf(!TSP_AVAILABLE)("compiles with @typespec/compiler", () => {
     ];
     for (const t of texts) {
       const { status, out } = tspCompile(t);
+      expect(status, `tsp compile failed:\n${out}`).toBe(0);
+    }
+  });
+
+  // GH #611's reproduction: a library's global `interface Operations` beside the contract.
+  it("a header `namespace` clause clears the collision with a global declaration of the model's name; dotted compiles too", () => {
+    const body = `slice "S" {\n  command Run Job public { jobId: uuid }\n  view Jobs public { jobId: uuid }\n}\n`;
+    const library = "\ninterface Operations { op list(): void; }\n";
+    const collides = tspCompile(generate(`model "Operations"\n${body}`).text + library);
+    expect(collides.status).not.toBe(0);
+    expect(collides.out).toContain("duplicate-symbol");
+    for (const ns of ["OperationsApi", "Acme.Operations"]) {
+      const { status, out } = tspCompile(generate(`model "Operations" namespace "${ns}"\n${body}`).text + library);
       expect(status, `tsp compile failed:\n${out}`).toBe(0);
     }
   });

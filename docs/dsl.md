@@ -6,7 +6,9 @@ A `.em` file is a model title, a set of row declarations, and a list of slices. 
 is one vertical time step on the diagram; the elements inside it land in swimlane rows.
 
 ```
-model "Name" [owner "@org/team"] # diagram title; optional owning team(s), as CODEOWNERS handles
+model "Name" [owner "@org/team"] [namespace "ApiName"]
+                                 # diagram title; optional owning team(s), as CODEOWNERS handles;
+                                 # optional TypeSpec namespace of the generated contract
 
 persona Name                     # a UI swimlane row (one per actor)
 context Name                     # an event swimlane row (one per bounded context)
@@ -1238,6 +1240,39 @@ and [`em system codeowners`](cli.md#em-system-codeowners) skips it. `em export` 
 (`[]` when the header names none), and `em system` shows them on each model and context-map node.
 In 1.14, `owner` replaces the per-model `owner:` key of a 1.0 `system.yaml`. A model's owner now
 travels with the model, and `em upgrade` moves it there.
+
+### Model namespace
+
+The model header can set the TypeSpec namespace of the model's generated contract
+([`em api generate`](cli.md#em-api-generate)):
+
+```
+model "Operations" namespace "OperationsApi"
+model "Operations" namespace "Acme.Operations"
+model "Operations" owner "@acme/ops" namespace "OperationsApi"
+```
+
+Without the clause the namespace is the model name in PascalCase (`model "Operations"` gives
+`namespace Operations`), which collides with any other global TypeSpec declaration of that name
+in a program that imports the contract. The clause changes the namespace and nothing else: the
+model's name, its key and the contract file name (`contracts/<model key>.tsp`) stay as they are.
+
+- The value is one TypeSpec namespace name, used exactly as written (it is never re-cased):
+  one or more identifiers joined by dots. An identifier is ASCII letters, digits and `_`, does
+  not start with a digit, and is not a word TypeSpec reserves (`model`, `namespace`, `interface`
+  and the like; TypeSpec is case-sensitive, so `Model` is fine). Anything else is a parse error
+  that names the value, so `em validate` and every other command refuse the model.
+- The clause takes one name. `owner` and `namespace` may come in either order, each once, after
+  the model name. A quoted name that only contains the word (`model "Namespace Tools"`) is not
+  a clause.
+- Everything that reads the contract takes the namespace from the model, so there is no flag to
+  pass and nothing to keep in step: `em api generate`, `em api check`, the `--slice-ready`
+  contract gate, the MCP tools and `em engagement plan` all agree. Adding, changing or removing
+  the clause makes the committed contract stale until `em api generate` is run again.
+- Changing the namespace changes the name every importer of the contract uses
+  (`using Operations;` becomes `using OperationsApi;`), so tell the teams that import it.
+
+`em export` carries it as `model.namespace` (`null` when the header has no clause).
 
 ## Colors
 
