@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { compile } from "../src/pipeline.js";
 import { validateSliceReady, computeSliceReadyGates, computeSliceReadiness } from "../src/catalog/sliceReadyValidate.js";
 import type { Diagnostic } from "../src/model/validate.js";
+import { applyAcceptedBullets, parseAcceptedBullets } from "../src/catalog/acceptedFindings.js";
 import { generateContract } from "../src/cli/api.js";
 import { sliceDocBodyHash } from "../src/catalog/sliceDoc.js";
 
@@ -605,5 +606,83 @@ slice "Orders" {
     const adv = { code: "scenario-then-not-outcome", severity: "warning", message: "w", refs: ["place-order"] } as unknown as Diagnostic;
     const r = computeSliceReadiness(model, refs, dir, "place-order", { file: join(dir, "model.em"), source: clean, diagnostics }, [...diagnostics, adv], { strict: true });
     expect(r.blockedBy).toEqual(["scenario-then-not-outcome"]);
+  });
+});
+
+describe("GH #591: view-no-source gates, and an accepted finding un-blocks it and event-unread", () => {
+  const state = (...bullets: string[]) => `# Shop\n\n- **Model file:** \`model.em\`\n\n## Decisions log\n\n${bullets.join("\n")}\n`;
+  const READY_DOC = ["status: ready-to-implement\nversion: 1\nratifiedBy: Alex Rivera\n", "## Open Questions\n- [x] done\n"] as const;
+  const verdict = (text: string, key: string, bullets: string[] = []) => {
+    writeDoc(key, ...READY_DOC);
+    const { model, refs, diagnostics } = compile(text);
+    const acceptance = applyAcceptedBullets(diagnostics, parseAcceptedBullets(state(...bullets)));
+    const r = computeSliceReadiness(model, refs, dir, key, { file: join(dir, "model.em"), source: text, diagnostics }, acceptance.diagnostics, {}, acceptance.accepted);
+    return { ...r, notes: acceptance.notes, plain: diagnostics };
+  };
+  const orphans = `model "Shop"
+
+slice "Place Order" {
+  ui "Checkout"
+  command "PlaceOrder"
+  event "OrderPlaced" @Order
+}
+
+slice "Orders" {
+  view "Orders" from "OrderPlaced"
+  ui "Orders Page"
+}
+
+slice "Orphans" {
+  view "Orphans" note "slices/orphans.md"
+  ui "Orphans Page"
+}`;
+  const unread = `model "Shop"
+
+slice "Place Order" {
+  ui "Checkout"
+  command "PlaceOrder" note "slices/place-order.md"
+  event "OrderPlaced" @Order
+}`;
+
+  it("a view with no source blocks its slice with every named gate true; it is still a warning in plain validate", () => {
+    const r = verdict(orphans, "orphans");
+    expect(Object.values(r.result!.gates).every((g) => g === true)).toBe(true);
+    expect(r.ready).toBe(false);
+    expect(r.blockedBy).toEqual(["view-no-source"]);
+    expect(r.plain.filter((d) => d.code === "view-no-source").map((d) => [d.severity, d.refs])).toEqual([["warning", ["orphans/view.orphans"]]]);
+    expect(r.plain.some((d) => d.severity === "error")).toBe(false);
+  });
+
+  it("blocks only the slice the view is in", () => {
+    const { model, refs, diagnostics } = compile(orphans);
+    const r = computeSliceReadiness(model, refs, dir, "orders", { file: join(dir, "model.em"), source: orphans, diagnostics }, diagnostics);
+    expect(r.blockedBy).not.toContain("view-no-source");
+  });
+
+  it("an accepted bullet for view-no-source makes the slice ready and lists the finding as accepted", () => {
+    const r = verdict(orphans, "orphans", ["- 2026-12-07: accepted: view-no-source orphans — fed by a nightly import, outside this model"]);
+    expect(r.notes).toEqual([]);
+    expect(r.ready).toBe(true);
+    expect(r.blockedBy).toEqual([]);
+    expect(r.scoped.map((d) => d.code)).not.toContain("view-no-source");
+    expect(r.accepted.map((a) => [a.diagnostic.code, a.acceptedBy.map((b) => b.reason)])).toEqual([["view-no-source", ["fed by a nightly import, outside this model"]]]);
+  });
+
+  it("event-unread: blocked without a bullet, ready with one", () => {
+    const code = "both-ends-of-a-flow/event-unread";
+    const before = verdict(unread, "place-order");
+    expect(before.ready).toBe(false);
+    expect(before.blockedBy).toEqual([code]);
+    const r = verdict(unread, "place-order", [`- 2026-12-07: accepted: ${code} place-order/event.orderplaced — read by the reporting system`]);
+    expect(r.notes).toEqual([]);
+    expect(r.ready).toBe(true);
+    expect(r.blockedBy).toEqual([]);
+    expect(r.accepted.map((a) => a.diagnostic.code)).toEqual([code]);
+  });
+
+  it("a bullet for another slice, or for the other rule, un-blocks nothing and is stale", () => {
+    const r = verdict(orphans, "orphans", ["- 2026-12-07: accepted: view-no-source orders — wrong slice", "- 2026-12-07: accepted: both-ends-of-a-flow/event-unread orphans — wrong rule"]);
+    expect(r.blockedBy).toEqual(["view-no-source"]);
+    expect(r.notes.map((n) => n.kind)).toEqual(["stale", "stale"]);
   });
 });

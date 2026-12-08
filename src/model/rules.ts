@@ -155,6 +155,7 @@ export const RULES = {
     title: "Read model without source",
     fix: 'Add `from "Event"`, or place the view in a slice with an event.',
     usageCategory: "read model has no source",
+    acceptable: true,
   },
   "view-from-unresolved": {
     severity: "error",
@@ -260,6 +261,7 @@ export const RULES = {
     fix: "Project it into a view, or reconsider recording it.",
     usageCategory: "event not read by any read model",
     docAnchor: "both-ends-of-a-flow",
+    acceptable: true,
   },
   "both-ends-of-a-flow/event-unproduced": {
     severity: "warning",

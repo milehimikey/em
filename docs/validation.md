@@ -431,8 +431,12 @@ bullets of the same rule can cover one finding between them. A finding with no r
 accepted. Listing more refs than the finding has is harmless.
 
 **Which rules can be accepted.** The shape family (every rule that `em validate --shape` lists),
-plus any rule whose registry entry is marked `acceptable`; none is today. No other rule can be
-accepted, and an error never can: a bullet naming such a rule has no effect and is reported.
+plus any rule whose registry entry is marked `acceptable`. Two are (GH #591): `view-no-source` and
+`both-ends-of-a-flow/event-unread`. Both gate `--slice-ready` ([slice readiness](#slice-readiness)),
+so accepting such a finding un-blocks its slice: use it for a real exception, such as a view filled
+by a system outside the model or an event only another system reads, and say so in the reason. No
+other rule can be accepted, and an error never can: a bullet naming such a rule has no effect and
+is reported.
 
 **Bullets that do nothing** are printed on stderr as `note:` lines and listed in `--json` under
 `acceptedNotes`. They are notes, not diagnostics: they are not warnings, are not counted and never
@@ -721,6 +725,9 @@ a large, actively-evolving model is still WIP.
 - `both-ends-of-a-flow/*`: a dangling slice is not a complete pattern.
 - `fields-completeness/event-field-no-source`: the `assigned` marker contract (MIL-148).
 - `invariants/public-command-without-invariants`: the API-first readiness requirement ([process.md](process.md)).
+- `view-no-source`: a read slice needs an event feeding its view (GH #591).
+
+Two of these can be [accepted](#accepted-findings): `view-no-source` and `both-ends-of-a-flow/event-unread`. An accepted finding is not in `diagnostics` and does not block. Both stay plain warnings in `em validate` without `--slice-ready`.
 
 Every other warning (`command-repeated-across-slices`, `timeline-entity-clustered`, `fields-completeness/view-field-no-source`, `open-issue`, `doc-model-*`, `note-binding-*`, shape lints, …) never gates. `--strict` promotes advisory rules only; it is not a way to make other warnings gate. Since `ready` can be `false` with every named gate `true` (a gating warning on one of the slice's own elements), `--json` carries `blockedBy` (GH #377, schema `1.5`): the distinct codes that flipped `ready`, `[]` when it is `true`; the text mode prints the same codes after `is NOT ready-to-implement — blocked by:`. See [cli.md](cli.md#em-validate-file) for the document.
 

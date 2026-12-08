@@ -702,7 +702,9 @@ A bullet that does nothing is printed as a `note:` line on stderr and listed in 
 
 ### GH #591: `view-no-source` blocks `--slice-ready`
 
-Not merged yet. The pull request for GH #591 replaces this line.
+`view-no-source` now blocks `em validate --slice-ready` ([validation.md](validation.md#slice-readiness)). A view with no source event (no `from`, in a slice with no event) makes its slice not ready: `ready` is `false` and `blockedBy` names `view-no-source`, in the CLI, the MCP `slice_ready` tool and `em engagement plan`. `both-ends-of-a-flow/event-unread` already blocked. Both are still warnings in plain `em validate`, so its exit code does not change. Both can now be accepted in the Decisions log ([validation.md](validation.md#accepted-findings)), and an accepted finding does not block. The JSON has the same shape: `validateSliceReadySchemaVersion` stays **1.6**.
+
+**Human**, only if a slice that was ready now reports `blocked by: view-no-source`: give the view its source (`view X from "Event"`, or put it in a slice with the event). If the view really is fed from outside the model, record it under `## Decisions log` in `.event-modeling.md`: `- <date>: accepted: view-no-source <slice-key> — <reason>`. The same bullet form with `both-ends-of-a-flow/event-unread` and the event's ref un-blocks a slice whose event only another system reads. `em upgrade` changes nothing.
 
 ### GH #590: shape lint: a write with no read slice to its right
 

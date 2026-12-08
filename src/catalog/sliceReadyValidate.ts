@@ -345,7 +345,7 @@ export interface SliceReadiness {
 }
 
 /** GH #332: the ONLY warning-severity diagnostics that gate `ready` (a warning whose code is here
- *  blocks; any other warning never does). Mirrored verbatim in reference/implement.md §1,
+ *  blocks; any other warning never does). Mirrored in reference/implement.md §1,
  *  docs/cli.md and docs/validation.md. `--strict` promotes advisory rules only; it is not a way to
  *  make other warnings gate. */
 const GATE_WARNING_CODES = new Set([
@@ -356,6 +356,7 @@ const GATE_WARNING_CODES = new Set([
   "frontmatter-invalid", // the frontmatterUsable gate
   "fields-completeness/event-field-no-source", // MIL-148 `assigned` marker contract
   "invariants/public-command-without-invariants", // API-first readiness requirement (docs/process.md)
+  "view-no-source", // GH #591: a read slice needs an event feeding its view (acceptable, GH #595)
 ]);
 /** Prefix families that gate (kept next to the codes so the list lives in one place). */
 const GATE_WARNING_PREFIXES = [

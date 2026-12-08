@@ -269,17 +269,52 @@ describe("accepted findings: em validate reads the Decisions log (GH #595)", () 
     expect(JSON.parse(em(["validate", "crud.em", "--slice-ready", "set-price", "--json"], dir).stdout).accepted).toEqual([]);
   }, 60_000);
 
+  it("GH #591: view-no-source and event-unread block --slice-ready until an `accepted:` bullet covers them; plain validate still exits 0", () => {
+    const doc = "---\nschemaVersion: 1\npattern: state-change\nswimlane: pricing\nstatus: ready-to-implement\nversion: 1\nratifiedBy: Alex Rivera\n---\n\n## Open Questions\n- [x] done\n";
+    mkdirSync(join(dir, "slices"));
+    writeFileSync(join(dir, "slices", "set-price.md"), doc);
+    writeFileSync(join(dir, "slices", "audit-log.md"), doc);
+    writeFileSync(join(dir, "crud.em"), CRUD.replace("  command Set Price\n", '  command Set Price note "slices/set-price.md"\n') + 'slice "Audit Log" {\n  view Audit Log note "slices/audit-log.md"\n  ui Audit Screen\n}\n');
+    const plain = em(["validate", "crud.em"], dir);
+    expect(plain.status).toBe(0);
+    expect(plain.stderr).toContain('read model "Audit Log" has no source event');
+    expect(plain.stderr).toContain(UNREAD);
+    const cases = [
+      ["audit-log", "view-no-source", "audit-log/view.audit-log", "filled by a nightly import"],
+      ["set-price", "both-ends-of-a-flow/event-unread", "set-price/event.price-set", "read by the billing system"],
+    ];
+    for (const [key, code] of cases) {
+      const r = em(["validate", "crud.em", "--slice-ready", key, "--json"], dir);
+      expect(r.status, key).toBe(1);
+      expect(JSON.parse(r.stdout), key).toMatchObject({ ready: false, blockedBy: [code], accepted: [] });
+    }
+    stateFile(...cases.map(([, code, ref, reason]) => `- 2026-12-07: accepted: ${code} ${ref} — ${reason}`));
+    for (const [key, code, ref, reason] of cases) {
+      const r = em(["validate", "crud.em", "--slice-ready", key, "--json"], dir);
+      expect(r.status, key).toBe(0);
+      const out = JSON.parse(r.stdout);
+      expect(out, key).toMatchObject({ ready: true, blockedBy: [], acceptedNotes: [] });
+      expect(out.accepted.map((a: { code: string; refs: string[] }) => [a.code, a.refs]), key).toEqual([[code, [ref]]]);
+      expect(em(["validate", "crud.em", "--slice-ready", key], dir).stdout, key).toBe(`accepted (1, not counted):\n  ${code}: ${ref} — ${reason}\nslice "${key}" is ready-to-implement\n`);
+    }
+    // plain validate: no longer warnings, listed as accepted
+    const after = em(["validate", "crud.em"], dir);
+    expect(after.status).toBe(0);
+    expect(after.stderr).not.toContain("has no source event");
+    expect(after.stdout).toContain("accepted (2, not counted):");
+  }, 120_000);
+
   it("stale, unknown-rule, not-acceptable and unparseable bullets are notes on stderr and in --json; the exit code and the warnings do not change", () => {
     const clean = em(["validate", "crud.em"], dir);
     stateFile(
       "- 2026-10-18: shape-accepted: retry-slice-of set-price — nothing fires there any more",
       "- 2026-10-18: accepted: no-such-rule set-price — a typo",
-      "- 2026-10-18: accepted: both-ends-of-a-flow/event-unread set-price — not a rule that can be accepted",
+      "- 2026-10-18: accepted: both-ends-of-a-flow/command-untriggered set-price — not a rule that can be accepted",
       `- 2026-10-18: shape-accepted: ${RULE} create-class`,
     );
     const notes = [
       'note: accepted bullet at .event-modeling.md:8 names an unknown rule "no-such-rule" — ignored',
-      'note: accepted bullet at .event-modeling.md:9 names rule "both-ends-of-a-flow/event-unread", which cannot be accepted (only shape-family rules and rules marked acceptable can) — ignored',
+      'note: accepted bullet at .event-modeling.md:9 names rule "both-ends-of-a-flow/command-untriggered", which cannot be accepted (only shape-family rules and rules marked acceptable can) — ignored',
       "note: accepted bullet at .event-modeling.md:10 is not read: it gives no reason — expected `- <YYYY-MM-DD>: shape-accepted: <rule> <refs> — <reason>`",
       "note: accepted bullet at .event-modeling.md:7 (retry-slice-of set-price) matches no current finding — stale; remove it, or correct its refs",
     ];
@@ -295,7 +330,7 @@ describe("accepted findings: em validate reads the Decisions log (GH #595)", () 
     expect(doc.accepted).toEqual([]);
     expect(doc.acceptedNotes.map((n: { kind: string; line: number; rule: string | null }) => [n.kind, n.line, n.rule])).toEqual([
       ["unknown-rule", 8, "no-such-rule"],
-      ["rule-not-acceptable", 9, "both-ends-of-a-flow/event-unread"],
+      ["rule-not-acceptable", 9, "both-ends-of-a-flow/command-untriggered"],
       ["unparseable", 10, RULE],
       ["stale", 7, "retry-slice-of"],
     ]);
