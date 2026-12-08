@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, renameSync, rmSync } from "node:fs";
 import { cp, mkdir, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { CompileOptions, CompileResult, compileModelFile, compileModelText } from "./pipeline.js";
@@ -44,7 +44,7 @@ import { validateDocModelConsistency } from "./catalog/docModelConsistencyValida
 import { validateOrphanedSliceDocs } from "./catalog/orphanedSliceDocValidate.js";
 import { validateCodeMap } from "./codemap/codeMapValidate.js";
 import { loadDeclaredRepos, loadReposOfManifest } from "./system/systemRepos.js";
-import { findRepoRoot, parseRepoArgs, resolveRepos } from "./system/repoResolver.js";
+import { findRepoRoot, parseRepoArgs, REPOS_LOCAL_FILE, resolveRepos } from "./system/repoResolver.js";
 import { buildReposCheckJson, renderReposCheckText, reposCheckOk, ReposCheckReport } from "./emit/reposCheckJson.js";
 import { validateModelVersionStale } from "./catalog/modelVersionValidate.js";
 import { validateInvariants } from "./catalog/invariantsValidate.js";
@@ -118,7 +118,7 @@ import { checkMisePin } from "./cli/misePin.js";
 import { checkPlugin, claudePluginsDir, detectPlugin, pluginInstallCommands } from "./cli/pluginPin.js";
 import { readContract } from "./cli/contract.js";
 import { resolveDispatch, dispatchToPinnedVersion, checkVersionPin, findOwnEmPins, findVersionPin, VERSION_PIN_FILENAME } from "./cli/versionPin.js";
-import { SELF_REPO_ID } from "./system/manifest.js";
+import { isRepoId, SELF_REPO_ID } from "./system/manifest.js";
 import { EM_SKILL_DIR_NAMES, EM_SHARED_DIR_NAMES, EM_ALL_SKILL_BUNDLE_DIRS, EM_SKILL_ANCHOR_DIR, EM_AGENT_FILES, resolveVendoredDirs, VendoredDirs } from "./cli/skillDirs.js";
 import { createServer as createMcpServer } from "./mcp/server.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -227,8 +227,13 @@ import {
   CI_WORKFLOW_MARKER,
   CONFORM_WORKFLOW_MARKER,
   CiFileStatus,
+  BINDINGS_WORKFLOW_MARKER,
+  bindingsManagedBody,
+  bindingsWorkflowPath,
+  buildBindingsWorkflowFile,
+  CodeRepoWorkflow,
 } from "./cli/ciInit.js";
-import { conformRepoCheckouts, isGithubRemote, nonGithubRemoteWarning, RepoCheckout } from "./cli/ciCheckouts.js";
+import { codeRepoBindingsPlan, conformRepoCheckouts, isGithubRemote, modelRemoteWarning, nonGithubRemoteWarning, RepoCheckout } from "./cli/ciCheckouts.js";
 import { UpgradeContext, resolveRepoRoot, detectUpgrade, applyUpgrade, checkUpgrade } from "./cli/upgrade.js";
 import { buildStorylineSuggestion } from "./cli/storylineSuggest.js";
 import { planStorylineSplit } from "./cli/storylineSplit.js";
@@ -2526,9 +2531,13 @@ conformBindings
     [] as string[],
   )
   .option("--slice <key>", "check only this slice's bindings file (default: every conformance/bindings/*.yaml)")
+  .option(
+    "--only-repo <id>",
+    "check only the bindings in this repository (a repo id from system.yaml `repos:`, or `self`): a binding in another repository is left out and needs no checkout. What a code repository's own CI runs (`em ci init --for-repo`, GH #615)",
+  )
   .option("--json", "print a JSON document instead of the text report")
   .option("--exit-code", "exit 1 if any binding failed (git-diff convention) — the opt-in CI gate")
-  .action((file: string, opts: { repo: string[]; slice?: string; json?: boolean; exitCode?: boolean }) => {
+  .action((file: string, opts: { repo: string[]; slice?: string; onlyRepo?: string; json?: boolean; exitCode?: boolean }) => {
     const { model, diagnostics, refs } = compileFile(file);
     printDiagnostics(diagnostics);
     if (hasErrors(diagnostics)) {
@@ -2536,7 +2545,7 @@ conformBindings
       process.exit(1);
     }
     const sliceKey = opts.slice !== undefined ? resolveSliceOrExit("em conform bindings check", model, refs, opts.slice) : undefined;
-    const where = buildBindingRepos({ modelFile: file, model, refs, repoValues: opts.repo, sliceKey });
+    const where = buildBindingRepos({ modelFile: file, model, refs, repoValues: opts.repo, sliceKey, onlyRepo: opts.onlyRepo });
     if (!where.ok) {
       console.error(`em conform bindings check: ${where.message}`);
       process.exit(1);
@@ -4596,6 +4605,110 @@ skill
     if (!ok) process.exitCode = 1;
   });
 
+/**
+ * GH #615: `em ci init <model or system> --for-repo <id>` - the bindings workflow of one code
+ * repository, written into that repository's checkout (or `--out`). Run from the model's
+ * repository: the models, `system.yaml` and the model repository's `origin` are all read there.
+ */
+function ciInitForRepo(target: string, repoId: string, opts: { force?: boolean; check?: boolean; out?: string; modelRemote?: string }): void {
+  const fail = (message: string): never => {
+    console.error(`em ci init: ${message}`);
+    process.exit(1);
+  };
+  const unsafe = findUnsafeCiInitArg(target) ?? (opts.modelRemote !== undefined ? findUnsafeCiInitArg(opts.modelRemote) : null);
+  if (unsafe) fail(`argument must not contain '"', '\`', '$', or a newline (breaks the generated workflow's shell steps): ${unsafe}`);
+  if (!isRepoId(repoId)) fail(`--for-repo ${repoId}: not a repo id (letters, digits, \`.\`, \`_\` or \`-\`)`);
+
+  const isDir = existsSync(target) && statSync(target).isDirectory();
+  const manifestForm = isDir || /\.ya?ml$/i.test(target);
+  const startDir = resolve(isDir ? target : dirname(target));
+  const modelRepoRoot = findRepoRoot(startDir) ?? process.cwd();
+  let modelFiles: string[];
+  if (manifestForm) {
+    const loaded = ciModelsFromManifest(target, modelRepoRoot);
+    if (!loaded.ok) return fail(loaded.message);
+    modelFiles = loaded.models.map((m) => resolve(modelRepoRoot, m.path));
+  } else {
+    modelFiles = [resolve(target)];
+  }
+
+  const plan = codeRepoBindingsPlan(modelFiles, repoId);
+  if (!plan.ok) return fail(plan.message);
+  const models = plan.modelFiles.map((f) => relative(modelRepoRoot, f).split(sep).join("/"));
+  for (const m of models) {
+    if (m === "" || m.startsWith("..") || isAbsolute(m)) fail(`${m} is outside the model's repository (${modelRepoRoot})`);
+    if (findUnsafeCiInitArg(m)) fail(`model path must not contain '"', '\`', '$', or a newline: ${m}`);
+  }
+  const badRoot = (plan.roots ?? []).find((r) => /["\n]/.test(r));
+  if (badRoot !== undefined) fail(`the code map root ${JSON.stringify(badRoot)} cannot be written as a workflow path filter`);
+
+  // The model repository's own remote is not in system.yaml: it is this checkout's `origin`.
+  let modelRemote = opts.modelRemote?.trim() ?? "";
+  if (modelRemote === "") {
+    const origin = realGit(["-C", modelRepoRoot, "remote", "get-url", "origin"]);
+    modelRemote = origin.status === 0 ? origin.stdout.trim() : "";
+    if (modelRemote === "" || findUnsafeCiInitArg(modelRemote)) {
+      fail(`cannot read the remote of the model's repository (${modelRepoRoot} has no usable \`origin\`) - pass --model-remote <remote>`);
+    }
+  }
+
+  let path: string;
+  if (opts.out !== undefined) {
+    path = resolve(opts.out);
+  } else {
+    const found = resolveRepos({ startDir, repos: [{ id: repoId, remote: plan.remote }] }).resolutions.find((r) => r.id === repoId);
+    if (!found || found.status === "missing" || found.path === null) {
+      return fail(
+        `repo "${repoId}" has no checkout here${found?.path ? ` (looked at ${found.path})` : ""} - check it out beside the model's repository, map it in ${REPOS_LOCAL_FILE} (\`em repos check\`), or pass --out <path> and copy the file in`,
+      );
+    }
+    path = bindingsWorkflowPath(found.path);
+  }
+
+  const workflow: CodeRepoWorkflow = { repoId, modelRemote, models, roots: plan.roots };
+  const again = `em ci init ${target} --for-repo ${repoId}`;
+  if (!isGithubRemote(modelRemote)) console.error(`warn: em ci init: ${modelRemoteWarning(modelRemote, path)}`);
+
+  // A block generated for another repository is not this one gone stale.
+  const otherRepo = existsSync(path) ? /--only-repo "([^"]+)"/.exec(readFileSync(path, "utf8"))?.[1] : undefined;
+  const forOther = otherRepo !== undefined && otherRepo !== repoId;
+  const generated = buildBindingsWorkflowFile(target, workflow, PKG_VERSION);
+  let status = planCiFile(path, generated, bindingsManagedBody(workflow), BINDINGS_WORKFLOW_MARKER, !!opts.force, true);
+  // --force over another repository's file replaces all of it: its header and path filter are
+  // that repository's too.
+  if (forOther && opts.force) status = { kind: "would-replace", content: generated };
+
+  if (opts.check) {
+    let drift = true;
+    if (forOther) console.log(`different repository: ${path} was generated for repo "${otherRepo}", not "${repoId}"`);
+    else if (status.kind === "other-models" || status.kind === "replace-models") console.log(`different models: ${describeOtherModels(path, status)}`);
+    else if (status.kind === "create") console.log(`missing: ${path} — run \`${again}\` to create it`);
+    else if (status.kind === "missing-markers" || status.kind === "would-replace") console.log(`can't verify: ${path} exists without GENERATED markers (re-run with --force to replace it)`);
+    else if (status.kind === "stale") console.log(`stale: ${path} — run \`${again}\` and commit the result in ${repoId}`);
+    else {
+      console.log(`ok: ${path}`);
+      drift = false;
+    }
+    console.log(drift ? "em ci init --check: drift found" : "ok — the workflow file matches the current preset");
+    if (drift) process.exitCode = 1;
+    return;
+  }
+
+  if (forOther && !opts.force) return fail(`${path} was generated for repo "${otherRepo}", not "${repoId}" - re-run with --force to replace it`);
+  if (status.kind === "other-models") return fail(describeOtherModels(path, status));
+  if (status.kind !== "missing-markers" && status.kind !== "ok") mkdirSync(dirname(path), { recursive: true });
+  applyCiFile(path, status);
+  if (status.kind === "replace-models") console.log(`replaced ${path} (--force; was generated for ${status.previous.join(", ")})`);
+  else if (status.kind === "create") console.log(`installed ${path}`);
+  else if (status.kind === "stale") console.log(`updated ${path}`);
+  else if (status.kind === "would-replace") console.log(`replaced ${path} (--force)`);
+  else if (status.kind === "missing-markers") console.log(`${path} already exists — re-run with --force to overwrite`);
+  else console.log(`${path} already up to date`);
+  if (status.kind === "create" || status.kind === "would-replace") {
+    console.log(`commit it in ${repoId}. A private model repository needs the Actions secret EM_REPOS_TOKEN there (docs/ci.md#the-token-that-reads-the-models-repository)`);
+  }
+}
+
 const ci = program.command("ci").description("scaffold/check the CI enforcement preset (MIL-166, see docs/ci.md)");
 
 ci.command("init")
@@ -4608,13 +4721,30 @@ ci.command("init")
       "system.yaml (or its directory) instead of a model to cover every model in the system: one " +
       "workflow, per-model jobs, a conform matrix (MIL-233). When the model's code is in other " +
       "repositories (system.yaml `repos:` and a code map), the conformance job also checks out each " +
-      "repository the code map resolves to, read with secrets.EM_REPOS_TOKEN or the default token (GH #616)",
+      "repository the code map resolves to, read with secrets.EM_REPOS_TOKEN or the default token (GH #616). " +
+      "With --for-repo <id> it writes one other file instead: .github/workflows/em-bindings.yml in the checkout of " +
+      "that code repository, a job that checks the model's repository out beside it and runs `em conform bindings " +
+      "check --only-repo <id>` at the em version the model's repository pins in .em-version (GH #615)",
   )
   .argument("<model>", "anchor .em file the coverage/ledger/slice-index/status steps point at, or a system.yaml (or a directory holding one) to cover every model in it")
   .option("--tests <dir>", "test directory the coverage/status steps scan for INV-* citations", "test")
   .option("-f, --force", "replace an existing workflow file that has no GENERATED markers, or a managed block generated for a different set of models")
   .option("--check", "verify both files match the current preset; exit non-zero on drift without writing (CI)")
-  .action((model: string, opts: { tests: string; force?: boolean; check?: boolean }) => {
+  .option(
+    "--for-repo <id>",
+    "generate the workflow of one code repository instead (a repo id under `repos:` in system.yaml): .github/workflows/em-bindings.yml in that repository's checkout. Run from the model's repository. Refuses an unknown or deferred id",
+  )
+  .option("--out <path>", "with --for-repo: write the workflow to this file instead of .github/workflows/em-bindings.yml in the repository's resolved checkout")
+  .option("--model-remote <remote>", "with --for-repo: the remote of the model's repository, for its checkout step (default: the model repository's `origin`)")
+  .action((model: string, opts: { tests: string; force?: boolean; check?: boolean; forRepo?: string; out?: string; modelRemote?: string }) => {
+    if (opts.forRepo === undefined && (opts.out !== undefined || opts.modelRemote !== undefined)) {
+      console.error(`em ci init: ${opts.out !== undefined ? "--out" : "--model-remote"} is only for --for-repo <id>`);
+      process.exit(1);
+    }
+    if (opts.forRepo !== undefined) {
+      ciInitForRepo(model, opts.forRepo, opts);
+      return;
+    }
     const unsafe = findUnsafeCiInitArg(model) ?? findUnsafeCiInitArg(opts.tests);
     if (unsafe) {
       console.error(

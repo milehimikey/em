@@ -42,6 +42,9 @@ export function buildBindingRepos(input: {
   /** GH #533: several-repositories mode even when nothing above asks for it (the recorded
    *  revision is per-repo). */
   forceMulti?: boolean;
+  /** GH #615 (`--only-repo`): check only this repository's bindings. Implies several-repositories
+   *  mode, and must be `self` or an id `system.yaml` declares. */
+  onlyRepo?: string;
 }): BindingReposResult {
   const modelDir = dirname(input.modelFile);
   const args = parseRepoArgs(input.repoValues);
@@ -52,7 +55,7 @@ export function buildBindingRepos(input: {
   const explicit = explicitBindingRepos(modelDir, sliceKeys);
   const selfDir = findRepoRoot(modelDir) ?? modelDir;
 
-  if (places.kind !== "ok" && explicit.size === 0 && args.byId.size === 0 && input.forceMulti !== true) {
+  if (places.kind !== "ok" && explicit.size === 0 && args.byId.size === 0 && input.forceMulti !== true && input.onlyRepo === undefined) {
     return { ok: true, repos: args.bare ?? selfDir, inPlay: [], bare: args.bare };
   }
 
@@ -67,12 +70,25 @@ export function buildBindingRepos(input: {
     return repos.length === 1 ? repos[0] : repos.length === 0 ? SELF_REPO_ID : repos;
   };
 
-  const inPlay = new Set<string>(explicit);
-  for (const key of sliceKeys) {
-    const d = defaultRepo(key);
-    if (typeof d === "string") inPlay.add(d);
+  const declared = loadDeclaredRepos(modelDir);
+  if (input.onlyRepo !== undefined && input.onlyRepo !== SELF_REPO_ID && !(declared.kind === "ok" && declared.repos.some((r) => r.id === input.onlyRepo))) {
+    const known = declared.kind === "ok" ? declared.repos.map((r) => r.id) : [];
+    return {
+      ok: false,
+      message: `--only-repo ${input.onlyRepo}: no repo "${input.onlyRepo}" is declared under \`repos:\` in system.yaml (${known.length > 0 ? `declared: ${known.join(", ")}` : "none is declared"}; \`${SELF_REPO_ID}\` is the model's own repository)`,
+    };
   }
-  for (const id of input.alsoInPlay ?? []) inPlay.add(id);
+
+  // GH #615: with `--only-repo` that one repository is all that is looked in, so it is the one a
+  // bare `--repo <path>` names and the only one resolved.
+  const inPlay = new Set<string>(input.onlyRepo !== undefined ? [input.onlyRepo] : explicit);
+  if (input.onlyRepo === undefined) {
+    for (const key of sliceKeys) {
+      const d = defaultRepo(key);
+      if (typeof d === "string") inPlay.add(d);
+    }
+    for (const id of input.alsoInPlay ?? []) inPlay.add(id);
+  }
 
   let bareFor: string | null = null;
   if (args.bare !== null) {
@@ -85,7 +101,6 @@ export function buildBindingRepos(input: {
     bareFor = [...inPlay][0];
   }
 
-  const declared = loadDeclaredRepos(modelDir);
   const remoteOf = new Map(declared.kind === "ok" ? declared.repos.map((r) => [r.id, r.remote] as const) : []);
   const wanted = [...new Set([...inPlay, ...args.byId.keys()])].filter((id) => id !== SELF_REPO_ID);
   const resolved = resolveRepos({
@@ -101,6 +116,7 @@ export function buildBindingRepos(input: {
     inPlay: [...inPlay],
     bare: args.bare,
     repos: {
+      ...(input.onlyRepo === undefined ? {} : { onlyRepo: input.onlyRepo }),
       defaultRepo,
       dirOf(repo: string) {
         if (repo === bareFor) return { dir: args.bare! };

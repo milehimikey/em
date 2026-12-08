@@ -25,6 +25,10 @@ import {
   findUnsafeCiInitArg,
   CI_WORKFLOW_MARKER,
   CONFORM_WORKFLOW_MARKER,
+  BINDINGS_WORKFLOW_MARKER,
+  bindingsManagedBody,
+  buildBindingsWorkflowFile,
+  type CodeRepoWorkflow,
 } from "../src/cli/ciInit.js";
 import { spawnSync } from "node:child_process";
 import { parse as parseYaml } from "yaml";
@@ -259,6 +263,115 @@ describe("em-conform.yml and code repositories (GH #616)", () => {
   });
 });
 
+// ---- GH #615: em-bindings.yml, the workflow of one code repository ----
+
+const CHECKOUT_SVC: CodeRepoWorkflow = { repoId: "checkout-svc", modelRemote: "git@github.com:acme/storefront-model.git", models: ["checkout/checkout.em"], roots: ["src/orders"] };
+const CHECKOUT_SVC_TWO_MODELS: CodeRepoWorkflow = {
+  repoId: "checkout-svc",
+  modelRemote: "https://github.com/acme/storefront-model",
+  models: ["models/checkout/checkout.em", "models/fulfillment/fulfillment.em"],
+  roots: null,
+};
+
+describe("em-bindings.yml: the workflow of a code repository (GH #615)", () => {
+  type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown> };
+  type Doc = { on: { pull_request: { paths?: string[] } | null; workflow_dispatch: unknown }; permissions: unknown; jobs: { "em-bindings": { steps: Step[] } } };
+  const parsed = (w: CodeRepoWorkflow, arg = "checkout/checkout.em") => parseYaml(buildBindingsWorkflowFile(arg, w, "1.25.0")) as Doc;
+
+  it("is the committed fixture, byte for byte: one model with roots, and two models over the whole repository", () => {
+    expect(buildBindingsWorkflowFile("checkout/checkout.em", CHECKOUT_SVC, "1.25.0")).toBe(readFileSync(join(FIXTURES, "em-bindings.yml"), "utf8"));
+    expect(buildBindingsWorkflowFile("system.yaml", CHECKOUT_SVC_TWO_MODELS, "1.25.0")).toBe(readFileSync(join(FIXTURES, "em-bindings.multi.yml"), "utf8"));
+  });
+
+  it("checks this repository out under its repo id and the model's repository beside it, read with the token expression", () => {
+    const steps = parsed(CHECKOUT_SVC).jobs["em-bindings"].steps;
+    expect(steps.map((s) => s.name ?? s.uses)).toEqual([
+      "Check out this repository as checkout-svc",
+      "Check out the model's repository",
+      "actions/setup-node@v4",
+      "Check this repository's bindings at the em version the model pins",
+    ]);
+    // This repository is read with the workflow's own token: it takes no `repository` or `token`.
+    expect(steps[0].with).toEqual({ path: "checkout-svc" });
+    expect(steps[1].with).toEqual({
+      repository: "acme/storefront-model",
+      path: "em-model",
+      token: "${{ secrets.EM_REPOS_TOKEN || github.token }}",
+      "persist-credentials": false,
+    });
+    // A repo id that is the model directory's own name does not collide with it.
+    const clash = parsed({ ...CHECKOUT_SVC, repoId: "em-model" }).jobs["em-bindings"].steps;
+    expect([clash[0].with!.path, clash[1].with!.path]).toEqual(["em-model", "em-model-repo"]);
+  });
+
+  it("writes no em version: the job reads the model repository's .em-version and stops when there is none", () => {
+    for (const [arg, w] of [["checkout/checkout.em", CHECKOUT_SVC], ["system.yaml", CHECKOUT_SVC_TWO_MODELS]] as const) {
+      const content = buildBindingsWorkflowFile(arg, w, "1.25.0");
+      // The generating em is named once, in the header comment, and nowhere a runner reads.
+      expect(content.match(/1\.25\.0/g)).toHaveLength(1);
+      expect(content).not.toMatch(/@milehimikey\/em@\d/);
+      expect(bindingsManagedBody(w)).not.toContain("1.25.0");
+    }
+    const run = parsed(CHECKOUT_SVC).jobs["em-bindings"].steps[3].run!;
+    expect(run).toContain('npx -y "@milehimikey/em@$version" conform bindings check "$model" --repo "checkout-svc=checkout-svc" --only-repo "checkout-svc" --exit-code');
+    expect(run).toContain("::error::the model's repository pins no em version");
+    expect(run).toContain("This job does not run the latest em instead.");
+    // Nothing runs em before the pin is read: the one npx line is the pinned one.
+    expect(run.match(/npx /g)).toHaveLength(1);
+  });
+
+  it("triggers on the code repository's own paths, or on every pull request when its code is at the root", () => {
+    const withRoots = parsed({ ...CHECKOUT_SVC, roots: ["services/api", "src/orders"] });
+    expect(withRoots.on.pull_request).toEqual({ paths: ["services/api/**", "src/orders/**", ".github/workflows/em-bindings.yml"] });
+    expect(withRoots.on.workflow_dispatch).toEqual({});
+    expect(withRoots.permissions).toEqual({ contents: "read" });
+    // No model artifact is in the filter: this is not the model's repository.
+    expect(JSON.stringify(withRoots.on)).not.toContain(".em\"");
+    expect(parsed(CHECKOUT_SVC_TWO_MODELS, "system.yaml").on.pull_request).toBeNull();
+  });
+
+  it("checks every model with code in the repository, each at its own pin", () => {
+    const run = parsed(CHECKOUT_SVC_TWO_MODELS, "system.yaml").jobs["em-bindings"].steps[3].run!;
+    expect(run).toContain('models=("em-model/models/checkout/checkout.em" "em-model/models/fulfillment/fulfillment.em")');
+    expect(managedBlockModels(BINDINGS_WORKFLOW_MARKER, bindingsManagedBody(CHECKOUT_SVC_TWO_MODELS))).toEqual(["models/checkout/checkout.em", "models/fulfillment/fulfillment.em"]);
+    expect(managedBlockModels(BINDINGS_WORKFLOW_MARKER, bindingsManagedBody(CHECKOUT_SVC))).toEqual(["checkout/checkout.em"]);
+  });
+
+  it("a model repository that is not on github.com is a commented placeholder, never a guessed checkout", () => {
+    const w = { ...CHECKOUT_SVC, modelRemote: "git@gitlab.example.com:acme/storefront-model.git" };
+    const content = buildBindingsWorkflowFile("checkout/checkout.em", w, "1.25.0");
+    expect(content).toContain("      # The model's repository (git@gitlab.example.com:acme/storefront-model.git) is not on github.com");
+    expect(content).toContain("      #   run: git clone <url with read access> em-model");
+    const steps = parsed(w).jobs["em-bindings"].steps;
+    expect(steps.map((s) => s.name ?? s.uses)).toEqual([
+      "Check out this repository as checkout-svc",
+      "actions/setup-node@v4",
+      "Check this repository's bindings at the em version the model pins",
+    ]);
+    // Left as it is, the job says what is missing instead of looking for a pin that is not there.
+    expect(steps[2].run).toContain("::error::no model at $model - is the model's repository checked out at em-model?");
+  });
+
+  it("wraps the job in GENERATED:em-bindings markers; a changed model remote or model set is a stale block", () => {
+    const dir = mkdtempSync(join(tmpdir(), "em-ci-bindings-"));
+    try {
+      const path = join(dir, "em-bindings.yml");
+      const plan = (w: CodeRepoWorkflow) => planCiFile(path, buildBindingsWorkflowFile("system.yaml", w, "1.25.0"), bindingsManagedBody(w), BINDINGS_WORKFLOW_MARKER, false, true);
+      const first = plan(CHECKOUT_SVC);
+      expect(first.kind).toBe("create");
+      applyCiFile(path, first);
+      expect(readFileSync(path, "utf8")).toMatch(/^# GENERATED:em-bindings:start$/m);
+      expect(plan(CHECKOUT_SVC).kind).toBe("ok");
+      expect(plan({ ...CHECKOUT_SVC, modelRemote: "git@github.com:acme/moved.git" }).kind).toBe("stale");
+      expect(plan({ ...CHECKOUT_SVC, models: ["checkout/checkout.em", "billing/billing.em"] }).kind).toBe("stale");
+      // The roots are in the header, which is the repository's after the first write.
+      expect(plan({ ...CHECKOUT_SVC, roots: null }).kind).toBe("ok");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("findUnsafeCiInitArg", () => {
   it("flags '\"', backtick, '$', and newline — the shell-injection-relevant characters", () => {
     expect(findUnsafeCiInitArg('model".em')).toBe('model".em');
@@ -405,6 +518,10 @@ const generatedFiles: Array<[string, string]> = [
   // GH #616: so do the variants that check out code repositories, placeholder included.
   ["em-conform.yml (code repositories)", buildConformWorkflowFile("orders/orders.em", "1.24.0", false, CODE_REPOS_WITH_OTHER_HOST)],
   ["em-conform.yml (multi-model, code repositories)", buildConformWorkflowFileMulti("system.yaml", SYSTEM_MODELS, "1.24.0", true, CODE_REPOS_WITH_OTHER_HOST)],
+  // GH #615: and the workflow of a code repository, in both forms and with the placeholder.
+  ["em-bindings.yml", buildBindingsWorkflowFile("checkout/checkout.em", CHECKOUT_SVC, "1.25.0")],
+  ["em-bindings.yml (multi-model)", buildBindingsWorkflowFile("system.yaml", CHECKOUT_SVC_TWO_MODELS, "1.25.0")],
+  ["em-bindings.yml (model not on GitHub)", buildBindingsWorkflowFile("checkout/checkout.em", { ...CHECKOUT_SVC, modelRemote: "git@gitlab.example.com:acme/storefront-model.git" }, "1.25.0")],
 ];
 
 describe("generated workflows are lint-clean (MIL-256, #173)", () => {
@@ -936,6 +1053,164 @@ describe("em ci init and code repositories (CLI, GH #616)", () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("em ci init: cannot work out which repositories");
     expect(existsSync(join(p.modelRepo, ".github"))).toBe(false);
+  });
+});
+
+// ---- GH #615: `em ci init --for-repo`, end to end through the CLI ----
+
+describe("em ci init --for-repo (CLI, GH #615)", () => {
+  const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const TSX = join(ROOT, "node_modules", "tsx", "dist", "cli.mjs");
+  const CLI = join(ROOT, "src", "cli.ts");
+  const em = (args: string[], cwd: string) => {
+    const r = spawnSync(process.execPath, [TSX, CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, EM_SKIP_VERSION_PIN: "1" } });
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  const MAP = 'codeMapSchemaVersion: "1.0"\ndefault: {repo: shop-service, root: services/shop}\npersonas:\n  Customer: {repo: shop-web}\n  Staff: {repo: shop-web}\n';
+  const system = (repos: string) => `systemSchemaVersion: "2.1"\nname: Shop\nrepos:\n${repos}models:\n  shop: {source: shop/shop.em}\n`;
+  const workflowIn = (dir: string) => join(dir, ".github", "workflows", "em-bindings.yml");
+  const setOrigin = (remote: string) => spawnSync("git", ["remote", "add", "origin", remote], { cwd: p!.modelRepo });
+
+  let p: MultiRepoProject | null = null;
+  afterEach(() => {
+    if (p) rmTemp(p.base);
+    p = null;
+  });
+
+  it("writes em-bindings.yml into the code repository's checkout, from the model or from the manifest; nothing in the model's repository", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service"], MAP);
+    setOrigin("git@github.com:acme/shop-model.git");
+    const r = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service"], p.modelRepo);
+    expect(r.stderr).toBe("");
+    expect(r.status).toBe(0);
+    const path = workflowIn(p.repoDir("shop-service"));
+    expect(r.stdout).toContain(`installed ${path}`);
+    expect(r.stdout).toContain("commit it in shop-service");
+    const content = readFileSync(path, "utf8");
+    // The model repository's remote is its `origin`: system.yaml does not record it.
+    expect(content).toContain("          repository: acme/shop-model\n");
+    expect(content).toContain('models=("em-model/shop/shop.em")');
+    expect(content).toContain('--repo "shop-service=shop-service" --only-repo "shop-service" --exit-code');
+    expect(content).toContain('      - "services/shop/**"\n      - ".github/workflows/em-bindings.yml"\n');
+    // Neither of the model repository's own workflows is written by this form.
+    expect(existsSync(join(p.modelRepo, ".github"))).toBe(false);
+    expect(existsSync(workflowIn(p.repoDir("shop-web")))).toBe(false);
+
+    expect(em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service", "--check"], p.modelRepo)).toMatchObject({ status: 0 });
+    expect(em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service"], p.modelRepo).stdout).toContain("already up to date");
+    // The manifest form names the same model, so the block is the same one.
+    expect(em(["ci", "init", ".", "--for-repo", "shop-service", "--check"], p.modelRepo)).toMatchObject({ status: 0 });
+    // shop-web's code is at its root: every pull request there runs the check.
+    expect(em(["ci", "init", "system.yaml", "--for-repo", "shop-web"], p.modelRepo).status).toBe(0);
+    expect(readFileSync(workflowIn(p.repoDir("shop-web")), "utf8")).toContain("on:\n  pull_request:\n  workflow_dispatch: {}\n");
+  });
+
+  it("refuses an unknown id, `self`, a deferred repository and one no model places code in; writes nothing", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service", "never-placed"], MAP);
+    setOrigin("git@github.com:acme/shop-model.git");
+    const refused = (id: string) => {
+      const r = em(["ci", "init", "shop/shop.em", "--for-repo", id], p!.modelRepo);
+      expect(r.status, id).toBe(1);
+      expect(r.stdout, id).toBe("");
+      return r.stderr;
+    };
+    expect(refused("mobile")).toContain('em ci init: --for-repo mobile: no repo "mobile" is declared under `repos:`');
+    expect(refused("mobile")).toContain("(declared: shop-web, shop-service, never-placed)");
+    expect(refused("self")).toContain("`self` is the model's own repository - run `em ci init` without --for-repo for it");
+    expect(refused("never-placed")).toContain('no code map places an element in repo "never-placed"');
+    writeFileSync(
+      join(p.modelRepo, "system.yaml"),
+      system('  shop-web: {remote: "git@github.com:acme/shop-web.git", deferred: true}\n  shop-service: {remote: "git@github.com:acme/shop-service.git"}\n'),
+    );
+    expect(refused("shop-web")).toContain('repo "shop-web" is marked `deferred: true`');
+    for (const id of ["shop-web", "shop-service", "never-placed"]) expect(existsSync(join(p.repoDir(id), ".github")), id).toBe(false);
+    // The two flags belong to this form only.
+    const alone = em(["ci", "init", "shop/shop.em", "--out", "x.yml"], p.modelRepo);
+    expect(alone.status).toBe(1);
+    expect(alone.stderr).toContain("--out is only for --for-repo <id>");
+    expect(existsSync(join(p.modelRepo, ".github"))).toBe(false);
+  });
+
+  it("the model repository's remote: `origin`, or --model-remote; neither is a refusal that names the flag", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service"], MAP);
+    const none = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service"], p.modelRepo);
+    expect(none.status).toBe(1);
+    expect(none.stderr).toContain("has no usable `origin`) - pass --model-remote <remote>");
+    expect(existsSync(join(p.repoDir("shop-service"), ".github"))).toBe(false);
+
+    const flag = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service", "--model-remote", "https://github.com/acme/models"], p.modelRepo);
+    expect(flag.status).toBe(0);
+    const path = workflowIn(p.repoDir("shop-service"));
+    expect(readFileSync(path, "utf8")).toContain("          repository: acme/models\n");
+    // The flag wins over `origin`, and a remote that moves is a stale block.
+    setOrigin("git@github.com:acme/shop-model.git");
+    expect(em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service", "--model-remote", "https://github.com/acme/models", "--check"], p.modelRepo).status).toBe(0);
+    const stale = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service", "--check"], p.modelRepo);
+    expect(stale.status).toBe(1);
+    expect(stale.stdout).toContain(`stale: ${path}`);
+    expect(em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service"], p.modelRepo).stdout).toContain(`updated ${path}`);
+    expect(readFileSync(path, "utf8")).toContain("          repository: acme/shop-model\n");
+  });
+
+  it("a model repository that is not on github.com: a warning and a commented placeholder", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service"], MAP);
+    setOrigin("git@gitlab.example.com:acme/shop-model.git");
+    const r = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service"], p.modelRepo);
+    expect(r.status).toBe(0);
+    const path = workflowIn(p.repoDir("shop-service"));
+    expect(r.stderr).toContain(`warn: em ci init: the model's repository (git@gitlab.example.com:acme/shop-model.git) is not on github.com - ${path} has a commented placeholder`);
+    const content = readFileSync(path, "utf8");
+    expect(content).not.toMatch(/^ {10}repository:/m);
+    expect(content).toContain("      # - name: Check out the model's repository");
+  });
+
+  it("--out writes the file elsewhere; with no checkout and no --out it refuses and says so", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service"], MAP);
+    setOrigin("git@github.com:acme/shop-model.git");
+    rmSync(p.repoDir("shop-service"), { recursive: true, force: true });
+    const missing = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service"], p.modelRepo);
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain('em ci init: repo "shop-service" has no checkout here');
+    expect(missing.stderr).toContain("or pass --out <path>");
+
+    const out = join(p.base, "handover", "em-bindings.yml");
+    const r = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service", "--out", out], p.modelRepo);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`installed ${out}`);
+    expect(readFileSync(out, "utf8")).toContain('--only-repo "shop-service"');
+    expect(em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service", "--out", out, "--check"], p.modelRepo).status).toBe(0);
+
+    // A file generated for another repository is not this one gone stale.
+    const other = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-web", "--out", out], p.modelRepo);
+    expect(other.status).toBe(1);
+    expect(other.stderr).toContain(`${out} was generated for repo "shop-service", not "shop-web" - re-run with --force`);
+    expect(em(["ci", "init", "shop/shop.em", "--for-repo", "shop-web", "--out", out, "--check"], p.modelRepo).stdout).toContain("different repository:");
+    expect(readFileSync(out, "utf8")).toContain('--only-repo "shop-service"');
+    expect(em(["ci", "init", "shop/shop.em", "--for-repo", "shop-web", "--out", out, "--force"], p.modelRepo).status).toBe(0);
+    expect(readFileSync(out, "utf8")).toContain('--only-repo "shop-web"');
+    // All of it is replaced: the header and the path filter were the other repository's.
+    expect(readFileSync(out, "utf8")).toContain("--for-repo shop-web`");
+    expect(readFileSync(out, "utf8")).not.toContain("shop-service");
+  });
+
+  it("keeps the jobs a repository added around the markers, and leaves a file without markers alone", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service"], MAP);
+    setOrigin("git@github.com:acme/shop-model.git");
+    em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service"], p.modelRepo);
+    const path = workflowIn(p.repoDir("shop-service"));
+    const own = "  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make lint\n";
+    writeFileSync(path, readFileSync(path, "utf8") + own);
+    const r = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service", "--model-remote", "git@github.com:acme/moved.git"], p.modelRepo);
+    expect(r.stdout).toContain(`updated ${path}`);
+    expect(readFileSync(path, "utf8")).toContain("          repository: acme/moved\n");
+    expect(readFileSync(path, "utf8").endsWith(own)).toBe(true);
+
+    writeFileSync(path, "name: ours\n");
+    const kept = em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service"], p.modelRepo);
+    expect(kept.status).toBe(0);
+    expect(kept.stdout).toContain("already exists — re-run with --force to overwrite");
+    expect(readFileSync(path, "utf8")).toBe("name: ours\n");
+    expect(em(["ci", "init", "shop/shop.em", "--for-repo", "shop-service", "--check"], p.modelRepo).stdout).toContain("can't verify:");
   });
 });
 

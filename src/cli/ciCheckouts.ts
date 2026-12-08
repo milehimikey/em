@@ -5,6 +5,9 @@
 //  - Pure text: a `repos:` remote -> GitHub `owner/name` (`githubRepoOfRemote`), and one
 //    `actions/checkout` step per repository (`repoCheckoutStep` / `repoCheckoutSteps`). GH #615
 //    (the workflow of a code repository) generates the same steps from the same helpers.
+//  - GH #615, a code repository's own workflow: the checkout of the MODEL's repository
+//    (`modelRepoCheckoutStep`, whose remote is the model repository's `origin`, not an entry of
+//    `repos:`) and what the workflow of one repo id covers (`codeRepoBindingsPlan`).
 //  - Which repositories: `conformRepoCheckouts` reads, for each model, the repo ids its code map
 //    resolves to — the places of its elements (codemap/modelPlaces.ts), not every `repos:` entry —
 //    minus `self` and minus the ones `system.yaml` marks `deferred: true` (GH #587).
@@ -94,17 +97,22 @@ export function repoCheckoutStep(checkout: RepoCheckout, opts: RepoCheckoutStepO
       `${pad}#   run: git clone <url with read access> ${checkout.path}`,
     ].join("\n");
   }
+  return githubCheckoutLines(pad, `Check out ${checkout.id}`, github, checkout.path, opts.fetchDepth).join("\n");
+}
+
+/** The `actions/checkout` step every generated checkout of another repository is. */
+function githubCheckoutLines(pad: string, name: string, github: string, path: string, fetchDepth: number | undefined): string[] {
   const lines = [
-    `${pad}- name: Check out ${checkout.id}`,
+    `${pad}- name: ${name}`,
     `${pad}  uses: actions/checkout@v4`,
     `${pad}  with:`,
     `${pad}    repository: ${github}`,
-    `${pad}    path: ${checkout.path}`,
+    `${pad}    path: ${path}`,
     `${pad}    token: ${EM_REPOS_TOKEN_EXPR}`,
   ];
-  if (opts.fetchDepth !== undefined) lines.push(`${pad}    fetch-depth: ${opts.fetchDepth}`);
+  if (fetchDepth !== undefined) lines.push(`${pad}    fetch-depth: ${fetchDepth}`);
   lines.push(`${pad}    persist-credentials: false`);
-  return lines.join("\n");
+  return lines;
 }
 
 /** The steps for several repositories under one comment that says how they are read. No trailing
@@ -123,6 +131,113 @@ export function repoCheckoutSteps(checkouts: readonly RepoCheckout[], opts: Repo
 /** The warning `em ci init` prints for a repository `repoCheckoutStep` wrote a placeholder for. */
 export function nonGithubRemoteWarning(checkout: RepoCheckout, workflow: string): string {
   return `repo "${checkout.id}" (${checkout.remote}) is not on github.com - ${workflow} has a commented placeholder where its checkout goes; add the clone step by hand (docs/ci.md#a-repository-that-is-not-on-github)`;
+}
+
+// ---- GH #615: the workflow of one code repository ----
+
+/** Where a code repository's job checks the model's repository out, relative to the workspace:
+ *  beside the code repository's own checkout, which goes to a directory named after its repo id.
+ *  A repo id that is this very name gets the other one. */
+export const CI_MODEL_DIR = "em-model";
+export function ciModelDirFor(repoId: string): string {
+  return repoId === CI_MODEL_DIR ? `${CI_MODEL_DIR}-repo` : CI_MODEL_DIR;
+}
+
+/**
+ * The step that checks the model's repository out in a code repository's job, under the comment
+ * that says how it is read. No trailing newline. `remote` is the model repository's `origin`
+ * (or `--model-remote`): `system.yaml` records the code repositories, not its own. Same rule as
+ * `repoCheckoutStep`: a github.com remote is a real step, anything else a commented placeholder.
+ */
+export function modelRepoCheckoutStep(remote: string, path: string, opts: RepoCheckoutStepOptions = {}): string {
+  const pad = " ".repeat(opts.indent ?? 6);
+  const github = githubRepoOfRemote(remote);
+  if (github === null) {
+    return [
+      `${pad}# The model's repository (${remote}) is not on github.com, so no checkout was generated`,
+      `${pad}# for it. The job fails until a step puts it at ${path}.`,
+      `${pad}# docs/ci.md#a-repository-that-is-not-on-github`,
+      `${pad}# - name: Check out the model's repository`,
+      `${pad}#   run: git clone <url with read access> ${path}`,
+    ].join("\n");
+  }
+  return [
+    `${pad}# The model's repository is read with secrets.${EM_REPOS_TOKEN_SECRET} when that secret is set, and with`,
+    `${pad}# this workflow's own token otherwise. The workflow's token reads public repositories only:`,
+    `${pad}# for a private one, create the secret (docs/ci.md#the-token-that-reads-the-models-repository).`,
+    ...githubCheckoutLines(pad, "Check out the model's repository", github, path, opts.fetchDepth),
+  ].join("\n");
+}
+
+/** The warning `em ci init --for-repo` prints when the model repository's remote is not on GitHub. */
+export function modelRemoteWarning(remote: string, workflow: string): string {
+  return `the model's repository (${remote}) is not on github.com - ${workflow} has a commented placeholder where its checkout goes; add the clone step by hand (docs/ci.md#a-repository-that-is-not-on-github)`;
+}
+
+export type CodeRepoBindingsPlan =
+  | {
+      ok: true;
+      /** The remote `system.yaml` records for the repo id. */
+      remote: string;
+      /** The models, of those given, that place an element in the repository; given order. */
+      modelFiles: string[];
+      /** The roots those models place elements under in the repository, sorted, each once;
+       *  `null` when one of them is the repository's root (so every path is the code's). */
+      roots: string[] | null;
+    }
+  | { ok: false; message: string };
+
+/**
+ * What the bindings workflow of the code repository `repoId` covers: which of `modelFiles` have
+ * code there, and under which roots. Refuses an id `system.yaml` does not declare, `self` (the
+ * model's own repository has `em ci init` without `--for-repo`), a repository marked
+ * `deferred: true` (nothing is built there yet, GH #587), and a repository no model places
+ * anything in. Each model has to compile, as in `conformRepoCheckouts`.
+ */
+export function codeRepoBindingsPlan(modelFiles: readonly string[], repoId: string): CodeRepoBindingsPlan {
+  if (repoId === SELF_REPO_ID) {
+    return { ok: false, message: `--for-repo ${SELF_REPO_ID}: \`${SELF_REPO_ID}\` is the model's own repository - run \`em ci init\` without --for-repo for it` };
+  }
+  let remote: string | null = null;
+  const withCode: string[] = [];
+  const roots = new Set<string>();
+  for (const modelFile of modelFiles) {
+    const declared = loadDeclaredRepos(dirname(modelFile));
+    if (declared.kind === "none") return { ok: false, message: `--for-repo ${repoId}: no system.yaml governs ${modelFile}, so no repository is declared - add \`repos:\` to a system.yaml in the model's repository (docs/multi-repo.md)` };
+    if (declared.kind === "invalid") return { ok: false, message: `${declared.manifestPath} cannot be used to find repo "${repoId}": ${declared.message}` };
+    const entry = declared.repos.find((r) => r.id === repoId);
+    if (entry === undefined) {
+      const known = declared.repos.map((r) => r.id);
+      return { ok: false, message: `--for-repo ${repoId}: no repo "${repoId}" is declared under \`repos:\` in ${declared.manifestPath} (${known.length > 0 ? `declared: ${known.join(", ")}` : "none is declared"})` };
+    }
+    if (entry.deferred) {
+      return { ok: false, message: `--for-repo ${repoId}: repo "${repoId}" is marked \`deferred: true\` in ${declared.manifestPath} - nothing is built there yet; remove the mark when it is (docs/multi-repo.md#a-repository-built-later)` };
+    }
+    remote = entry.remote;
+
+    const cannot = (why: string): CodeRepoBindingsPlan => ({
+      ok: false,
+      message: `cannot work out which of ${modelFile}'s code is in repo "${repoId}": ${why} - fix it (\`em validate\`) and run this again`,
+    });
+    let compiled;
+    try {
+      compiled = compileModelFile(modelFile);
+    } catch (e) {
+      return cannot(`the model cannot be read (${(e as Error).message.trim()})`);
+    }
+    if (hasErrors(compiled.diagnostics)) return cannot("the model has errors");
+    const places = loadModelPlaces(modelFile, compiled.model, compiled.refs);
+    if (places.kind === "none") continue;
+    if (places.kind === "invalid") return cannot(`its code-map.yaml is invalid (${places.diagnostics.map((d) => d.message).join("; ")})`);
+    const here = places.all.filter((p) => p.repo === repoId);
+    if (here.length === 0) continue;
+    withCode.push(modelFile);
+    for (const p of here) roots.add(p.root);
+  }
+  if (remote === null || withCode.length === 0) {
+    return { ok: false, message: `--for-repo ${repoId}: no code map places an element in repo "${repoId}" (${modelFiles.join(", ")}), so there is nothing for its workflow to check - \`em query slices <model>\` shows each slice's places` };
+  }
+  return { ok: true, remote, modelFiles: withCode, roots: roots.has("") ? null : [...roots].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
 }
 
 // ---- which repositories the conformance job checks out ----

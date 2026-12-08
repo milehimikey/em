@@ -5,17 +5,21 @@
 // laid out as the generated job lays it out, every binding resolves.
 import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from "vitest";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import {
   CI_REPOS_DIR,
+  ciModelDirFor,
+  codeRepoBindingsPlan,
   conformRepoCheckouts,
   EM_REPOS_TOKEN_EXPR,
   githubRepoOfRemote,
   isGithubRemote,
+  modelRemoteWarning,
+  modelRepoCheckoutStep,
   nonGithubRemoteWarning,
   repoCheckoutStep,
   repoCheckoutSteps,
@@ -127,6 +131,36 @@ describe("repoCheckoutStep / repoCheckoutSteps", () => {
   });
 });
 
+// GH #615: the model repository's checkout in a code repository's job. Its remote is the model
+// repository's `origin`, so there is no repo id to name it by.
+describe("modelRepoCheckoutStep", () => {
+  it("a GitHub remote is the same checkout step as any other repository's, under its own comment", () => {
+    const text = modelRepoCheckoutStep("git@github.com:acme/storefront-model.git", "em-model");
+    expect(text.split("\n").slice(0, 3).every((l) => /^ {6}# /.test(l))).toBe(true);
+    expect(text).toContain("docs/ci.md#the-token-that-reads-the-models-repository");
+    expect(parseYaml(`steps:\n${text}\n`)).toEqual({
+      steps: [
+        {
+          name: "Check out the model's repository",
+          uses: "actions/checkout@v4",
+          with: { repository: "acme/storefront-model", path: "em-model", token: EM_REPOS_TOKEN_EXPR, "persist-credentials": false },
+        },
+      ],
+    });
+  });
+
+  it("any other remote is a commented placeholder and a warning; the model directory never collides with the repo id", () => {
+    const text = modelRepoCheckoutStep("https://gitlab.example.com/acme/storefront-model.git", "em-model");
+    for (const line of text.split("\n")) expect(line).toMatch(/^ {6}# /);
+    expect(text).toContain("#   run: git clone <url with read access> em-model");
+    expect(modelRemoteWarning("https://gitlab.example.com/acme/storefront-model.git", "em-bindings.yml")).toContain(
+      "the model's repository (https://gitlab.example.com/acme/storefront-model.git) is not on github.com - em-bindings.yml has a commented placeholder",
+    );
+    expect(ciModelDirFor("checkout-svc")).toBe("em-model");
+    expect(ciModelDirFor("em-model")).toBe("em-model-repo");
+  });
+});
+
 describe("conformRepoCheckouts: the repositories a model's code map resolves to", () => {
   const MAP = 'codeMapSchemaVersion: "1.0"\ndefault: {repo: shop-service}\npersonas:\n  Customer: {repo: shop-web}\n  Staff: {repo: shop-web}\n';
   let p: MultiRepoProject | null = null;
@@ -195,6 +229,172 @@ describe("conformRepoCheckouts: the repositories a model's code map resolves to"
     const found = conformRepoCheckouts([model()]);
     expect(found).toMatchObject({ ok: true, undeclared: ["shop-web"] });
     expect(found.ok && found.checkouts.map((c) => c.id)).toEqual(["shop-service"]);
+  });
+});
+
+// GH #615: what the workflow of one code repository covers.
+describe("codeRepoBindingsPlan: one code repository's models and roots", () => {
+  const MAP = 'codeMapSchemaVersion: "1.0"\ndefault: {repo: shop-service, root: services/shop}\npersonas:\n  Customer: {repo: shop-web, root: src/b}\n  Staff: {repo: shop-web, root: src/a}\n';
+  let p: MultiRepoProject | null = null;
+  afterEach(() => {
+    if (p) rmTemp(p.base);
+    p = null;
+  });
+  const model = () => join(p!.modelDir, "shop.em");
+
+  it("is the repository's recorded remote, the models with code there, and their roots, sorted", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service"], MAP);
+    expect(codeRepoBindingsPlan([model()], "shop-web")).toEqual({ ok: true, remote: "git@github.com:acme/shop-web.git", modelFiles: [model()], roots: ["src/a", "src/b"] });
+    expect(codeRepoBindingsPlan([model()], "shop-service")).toMatchObject({ ok: true, roots: ["services/shop"] });
+    // A place at the repository's root means every path is the code's: no filter.
+    p.setCodeMap('codeMapSchemaVersion: "1.0"\ndefault: {repo: shop-service}\npersonas:\n  Customer: {repo: shop-service, root: web}\n  Staff: {repo: shop-web}\n');
+    expect(codeRepoBindingsPlan([model()], "shop-service")).toMatchObject({ ok: true, roots: null });
+  });
+
+  it("refuses `self`, an undeclared id, a deferred repository, a repository with no code, and a model it cannot read", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service", "never-placed"], MAP);
+    const message = (id: string) => {
+      const plan = codeRepoBindingsPlan([model()], id);
+      return plan.ok ? "" : plan.message;
+    };
+    expect(message("self")).toContain("is the model's own repository");
+    expect(message("mobile")).toContain('no repo "mobile" is declared under `repos:`');
+    expect(message("never-placed")).toContain('no code map places an element in repo "never-placed"');
+    writeFileSync(
+      join(p.modelRepo, "system.yaml"),
+      'systemSchemaVersion: "2.1"\nname: Shop\nrepos:\n  shop-web: {remote: "git@github.com:acme/shop-web.git", deferred: true}\n  shop-service: {remote: "git@github.com:acme/shop-service.git"}\nmodels:\n  shop: {source: shop/shop.em}\n',
+    );
+    expect(message("shop-web")).toContain("is marked `deferred: true`");
+    writeFileSync(model(), "this is not a model {");
+    expect(message("shop-service")).toContain('cannot work out which of');
+    rmSync(join(p.modelRepo, "system.yaml"));
+    expect(message("shop-service")).toContain("no system.yaml governs");
+  });
+});
+
+// The acceptance of GH #615. The job is not run on GitHub here; what it does is done by hand:
+// a workspace with the code repository under its repo id and the model's repository at the
+// `path` of the generated checkout step, then the generated `run:` script as written. The one
+// stand-in is `npx`: a script that records the package it was asked for and runs this em.
+describe("examples/multi-repo/: the generated workflow of a code repository checks its own bindings", () => {
+  type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown> };
+  const CODE_REPOS = ["checkout-svc", "payments-svc", "storefront-web"];
+  const PIN = "9.9.9"; // not this em's version: only the model repository's file can supply it
+  let base: string;
+  let bin: string;
+  let npxLog: string;
+
+  beforeAll(() => {
+    base = realpathSync(mkdtempSync(join(tmpdir(), "em-ci-bindings-example-")));
+    cpSync(join(ROOT, "examples", "multi-repo"), join(base, "repos"), { recursive: true });
+    for (const r of ["storefront-model", ...CODE_REPOS]) gitInitQuiet(join(base, "repos", r), "-b", "main");
+    spawnSync("git", ["remote", "add", "origin", "git@github.com:example/storefront-model.git"], { cwd: join(base, "repos", "storefront-model") });
+    bin = join(base, "bin");
+    npxLog = join(base, "npx.log");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "npx"),
+      `#!/usr/bin/env bash\necho "$1 $2" >> "${npxLog}"\nshift 2\nEM_SKIP_VERSION_PIN=1 exec "${process.execPath}" "${join(ROOT, "node_modules", "tsx", "dist", "cli.mjs")}" "${join(ROOT, "src", "cli.ts")}" "$@"\n`,
+    );
+    chmodSync(join(bin, "npx"), 0o755);
+    for (const id of CODE_REPOS) {
+      const r = em(["ci", "init", "checkout/checkout.em", "--for-repo", id], join(base, "repos", "storefront-model"));
+      expect(r.stderr, id).toBe("");
+      expect(r.status, id).toBe(0);
+    }
+  });
+  afterAll(() => rmTemp(base));
+
+  /** The runner's workspace for `id`'s job: only that repository and the model's. */
+  const workspaceOf = (id: string, opts: { pin?: string | null } = {}) => {
+    const workspace = join(base, `workspace-${id}`);
+    rmSync(workspace, { recursive: true, force: true });
+    const steps = (parseYaml(readFileSync(join(base, "repos", id, ".github", "workflows", "em-bindings.yml"), "utf8")) as { jobs: { "em-bindings": { steps: Step[] } } }).jobs["em-bindings"].steps;
+    expect(steps[0].with, id).toEqual({ path: id });
+    expect(steps[1].with, id).toEqual({ repository: "example/storefront-model", path: "em-model", token: EM_REPOS_TOKEN_EXPR, "persist-credentials": false });
+    cpSync(join(base, "repos", id), join(workspace, String(steps[0].with!.path)), { recursive: true });
+    cpSync(join(base, "repos", "storefront-model"), join(workspace, String(steps[1].with!.path)), { recursive: true });
+    const pin = opts.pin === undefined ? PIN : opts.pin;
+    if (pin !== null) writeFileSync(join(workspace, "em-model", ".em-version"), `${pin}\n`);
+    const run = steps.find((s) => s.run !== undefined)!.run!;
+    return { workspace, job: () => spawnSync("bash", ["-e", "-c", run], { cwd: workspace, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }) };
+  };
+
+  it("each code repository's job passes on its own units, with only that repository and the model's checked out", () => {
+    const expected: Record<string, string[]> = {
+      "checkout-svc": ["command.place-order -> checkout-svc:src/orders/PlaceOrderHandler.kt", "event.order-placed -> checkout-svc:src/orders/Events.kt", "processor.charge-card -> checkout-svc:src/orders/ChargeCardProcessor.kt"],
+      "payments-svc": ["command.take-payment -> payments-svc:src/payments/TakePaymentHandler.kt", "event.payment-taken -> payments-svc:src/payments/Events.kt"],
+      "storefront-web": ["ui.checkout -> storefront-web:src/checkout/CheckoutPage.tsx"],
+    };
+    for (const id of CODE_REPOS) {
+      rmSync(npxLog, { force: true });
+      const { job } = workspaceOf(id);
+      const ran = job();
+      expect(ran.stderr, id).toBe("");
+      expect(ran.status, id).toBe(0);
+      for (const line of expected[id]) expect(ran.stdout, id).toContain(`[ok] ${line}`);
+      expect(ran.stdout.match(/\[ok\]/g), id).toHaveLength(expected[id].length);
+      expect(ran.stdout, id).toContain(`only the bindings in repo "${id}" were checked`);
+      expect(ran.stdout, id).not.toContain("has no checkout here");
+      expect(ran.stdout, id).not.toContain("FAIL");
+      // em ran once, at the version the model's repository pins.
+      expect(readFileSync(npxLog, "utf8"), id).toBe(`-y @milehimikey/em@${PIN}\n`);
+    }
+  });
+
+  it("fails when the repository's own code no longer matches a binding", () => {
+    const { workspace, job } = workspaceOf("payments-svc");
+    writeFileSync(join(workspace, "payments-svc", "src", "payments", "Events.kt"), "data class PaymentCaptured(val orderId: String)\n");
+    const ran = job();
+    expect(ran.status).toBe(1);
+    expect(ran.stdout).toContain('[FAIL] event.payment-taken -> payments-svc:src/payments/Events.kt ("PaymentTaken") — identifier not found');
+  });
+
+  it("with no .em-version in the model's repository the job fails with a message and never runs em", () => {
+    for (const pin of [null, "  \n", "latest"]) {
+      rmSync(npxLog, { force: true });
+      const ran = workspaceOf("checkout-svc", { pin }).job();
+      expect(ran.status, String(pin)).toBe(1);
+      expect(ran.stdout, String(pin)).toContain(
+        pin === "latest" ? "::error::em-model/.em-version does not hold an em version: 'latest'" : "::error::the model's repository pins no em version: there is no .em-version at or above em-model/checkout/checkout.em.",
+      );
+      expect(existsSync(npxLog), String(pin)).toBe(false);
+    }
+    // A pin beside the model, below the repository's root, is the nearest one, as it is for em.
+    rmSync(npxLog, { force: true });
+    const { workspace, job } = workspaceOf("checkout-svc");
+    writeFileSync(join(workspace, "em-model", "checkout", ".em-version"), "8.8.8\n");
+    expect(job().status).toBe(0);
+    expect(readFileSync(npxLog, "utf8")).toBe("-y @milehimikey/em@8.8.8\n");
+  });
+
+  it("with the model's repository not checked out, the job says so", () => {
+    const { workspace, job } = workspaceOf("checkout-svc");
+    rmSync(join(workspace, "em-model"), { recursive: true });
+    const ran = job();
+    expect(ran.status).toBe(1);
+    expect(ran.stdout).toContain("::error::no model at em-model/checkout/checkout.em - is the model's repository checked out at em-model?");
+  });
+
+  it("`em repos check` finds no em version fixed in a repository that uses the generated workflow", () => {
+    const modelRepo = join(base, "repos", "storefront-model");
+    writeFileSync(join(modelRepo, ".em-version"), "1.25.0\n");
+    try {
+      const doc = JSON.parse(em(["repos", "check", "checkout/checkout.em", "--json"], modelRepo).stdout);
+      expect(doc.emPin).toMatchObject({ version: "1.25.0" });
+      expect(doc.ownEmPins).toEqual([]);
+      const text = em(["repos", "check", "checkout/checkout.em", "--exit-code"], modelRepo);
+      expect(text.status).toBe(0);
+      // A version written into the same workflow is what the check is there to find.
+      const path = join(base, "repos", "checkout-svc", ".github", "workflows", "em-bindings.yml");
+      const generated = readFileSync(path, "utf8");
+      writeFileSync(path, generated.replace('"@milehimikey/em@$version"', "@milehimikey/em@1.20.0"));
+      const pinned = JSON.parse(em(["repos", "check", "checkout/checkout.em", "--json"], modelRepo).stdout);
+      expect(pinned.ownEmPins).toEqual([{ repo: "checkout-svc", file: ".github/workflows/em-bindings.yml", version: "1.20.0" }]);
+      writeFileSync(path, generated);
+    } finally {
+      rmSync(join(modelRepo, ".em-version"), { force: true });
+    }
   });
 });
 

@@ -1,0 +1,81 @@
+# Generated once by `em ci init system.yaml --for-repo checkout-svc` (em 1.25.0), run in the model's
+# repository - docs/ci.md#a-code-repository-run-em-at-the-models-pin
+#
+# This file is yours from here: edit it, add jobs. The job between the
+# GENERATED:em-bindings markers below is what a later run of that command refreshes in place - add
+# your own jobs above or below the markers, at the same indent under `jobs:`, and they survive.
+# The `on:` block is written once; change it as you need.
+#
+# No em version is written here, and none should be: the job runs em at the version the
+# model's repository pins in .em-version. `em repos check` reports a version fixed in this
+# repository as a second pin.
+name: em bindings
+
+on:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+# GENERATED:em-bindings:start
+  em-bindings:
+    name: "em conform bindings check (checkout-svc)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out this repository as checkout-svc
+        uses: actions/checkout@v4
+        with:
+          path: checkout-svc
+      # The model's repository is read with secrets.EM_REPOS_TOKEN when that secret is set, and with
+      # this workflow's own token otherwise. The workflow's token reads public repositories only:
+      # for a private one, create the secret (docs/ci.md#the-token-that-reads-the-models-repository).
+      - name: Check out the model's repository
+        uses: actions/checkout@v4
+        with:
+          repository: acme/storefront-model
+          path: em-model
+          token: ${{ secrets.EM_REPOS_TOKEN || github.token }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check this repository's bindings at the em version the model pins
+        # No em version is written in this file. Each model is checked by the em its repository
+        # pins in .em-version; with no pin the job fails, it does not run the latest em.
+        # --only-repo leaves out the bindings in other repositories, which are not checked out.
+        run: |
+          status=0
+          models=("em-model/models/checkout/checkout.em" "em-model/models/fulfillment/fulfillment.em")
+          for model in "${models[@]}"; do
+            if [ ! -f "$model" ]; then
+              echo "::error::no model at $model - is the model's repository checked out at em-model?"
+              exit 1
+            fi
+            dir=$(dirname "$model")
+            pin=""
+            while [ -z "$pin" ]; do
+              if [ -f "$dir/.em-version" ] && [ -n "$(tr -d '[:space:]' < "$dir/.em-version")" ]; then
+                pin="$dir/.em-version"
+              elif [ "$dir" = "em-model" ]; then
+                break
+              else
+                dir=$(dirname "$dir")
+              fi
+            done
+            if [ -z "$pin" ]; then
+              echo "::error::the model's repository pins no em version: there is no .em-version at or above $model. Commit one in the model's repository (docs/ci.md#a-code-repository-run-em-at-the-models-pin). This job does not run the latest em instead."
+              exit 1
+            fi
+            version=$(tr -d '[:space:]' < "$pin")
+            if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              echo "::error::$pin does not hold an em version: '$version'"
+              exit 1
+            fi
+            echo "::group::em $version: conform bindings check $model"
+            npx -y "@milehimikey/em@$version" conform bindings check "$model" --repo "checkout-svc=checkout-svc" --only-repo "checkout-svc" --exit-code || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+# GENERATED:em-bindings:end

@@ -5790,13 +5790,30 @@ command behaves exactly as before.
   `repo "<id>" has no checkout here`, and the rest are still checked. An id that is not declared
   under `repos:` fails as undeclared.
 - The text report shows each site as `<repo>:<file>`.
+- `--only-repo <id>` (since 1.25.0, GH #615) checks one repository's bindings: `<id>` is an id
+  under `repos:`, or `self`. A binding in another repository is left out of the report and the
+  counts, and its repository needs no checkout. A bindings file with nothing in `<id>` is left
+  out too. An invariant with one site in `<id>` and one elsewhere is kept, and the other site
+  prints as `[skip] … in another repository, not checked` and does not fail. What cannot be
+  attributed to another repository is still checked and still fails: a malformed bindings file,
+  an unknown slice, and a binding that names no `repo:` in a slice whose code is in several.
+  The report ends with `only the bindings in repo "<id>" were checked`; with nothing to check it
+  is `no bindings in repo "<id>"`. A bare `--repo <path>` names `<id>`. An id that is not
+  declared is refused (exit 1). This is what a code repository's own CI runs
+  ([`em ci init --for-repo`](#a-code-repository-em-ci-init---for-repo-id)).
 
 ```bash
 em conform bindings check checkout.em                                  # repos side by side
 em conform bindings check checkout.em --repo storefront-web=../web --repo checkout-svc=/src/co
+em conform bindings check checkout.em --only-repo checkout-svc --exit-code   # one repository's bindings
 ```
 
-`--json` shape (`bindingsCheckSchemaVersion` `"1.1"`; on a check across repositories every
+`--json` shape (`bindingsCheckSchemaVersion` `"1.2"`; 1.2, GH #615, adds two keys that appear
+only with `--only-repo`: a top-level `onlyRepo`, the id, after `slice`; and `skipped: true` on
+an invariant site that is in another repository, which then has `ok: true`,
+`repoResolved: false`, `fileExists: false` and `identifierFound: false` because nothing was
+looked for. `files`, `elements`, `invariants` and `summary` then cover that repository only.
+Without `--only-repo` the document is 1.1's apart from the version. On a check across repositories every
 element and every invariant site also carries `repo` — the repo id its file was looked for in,
 or `null` when the binding names none and the slice's code is in several — and `repoResolved`,
 `false` when that repo has no checkout here or is undeclared, in which case the file was not
@@ -6695,6 +6712,9 @@ file-scoped command uses). `--tests <dir>` (default `test`) is the directory the
 | `--tests <dir>` | Test directory for the `coverage`/`status-badge` steps (default `test`) |
 | `-f, --force` | Replace an existing workflow file that has no `GENERATED` markers, or a managed block generated for a different set of models |
 | `--check` | Verify both files match the current preset; exit non-zero on drift without writing (CI) |
+| `--for-repo <id>` | Generate the workflow of one code repository instead: `.github/workflows/em-bindings.yml` in that repository's checkout ([below](#a-code-repository-em-ci-init---for-repo-id)). `--tests` does not apply |
+| `--out <path>` | With `--for-repo`: write the workflow to this file instead |
+| `--model-remote <remote>` | With `--for-repo`: the remote of the model's repository (default: its `origin`) |
 
 ```bash
 em ci init order-fulfillment/order-fulfillment.em
@@ -6751,6 +6771,57 @@ generated header comment (`em ci init <model>` wording above the start marker); 
 outside the markers are kept, and a header you reworded is left as is. For `em-conform.yml`,
 which only records model directories, the messages name the directories. A block whose model
 cannot be recognized (hand-edited past recognition) is treated as covering the requested models.
+
+### A code repository: `em ci init --for-repo <id>`
+
+Since 1.25.0 (GH #615). `em ci init <model.em | system.yaml> --for-repo <id>`, run in the
+**model's** repository, writes one file and no other: `.github/workflows/em-bindings.yml` in
+the checkout of the code repository `<id>` (an id under `repos:` in `system.yaml`). The
+checkout is found as [a repo id resolves](#how-a-repo-id-resolves); `--out <path>` names the
+file to write instead, for a repository that is not checked out here. Neither `em-ci.yml` nor
+`em-conform.yml` is touched. [ci.md](ci.md#a-code-repository-run-em-at-the-models-pin) shows
+the job and how to give it read access.
+
+| File | Triggers | Job |
+|---|---|---|
+| `em-bindings.yml` | `pull_request` on `<root>/**` for each root the code map places this repository's code under, plus the workflow file (no path filter when any of that code is at the repository's root); `workflow_dispatch` | `em-bindings`: checks this repository out to `<id>/` and the model's repository to `em-model/`, reads the model repository's `.em-version`, and runs `em conform bindings check <model> --repo <id>=<id> --only-repo <id> --exit-code` at that version for each model with code in the repository |
+
+- **No em version is written in the file**, in the job or anywhere a runner reads. The job
+  fails, without running `em`, when the model's repository has no `.em-version` or the file does
+  not hold a version. `em repos check` therefore reports no version fixed in the repository.
+- **The model repository's remote** comes from `git remote get-url origin` in the model's
+  repository, or from `--model-remote`. Its checkout reads with
+  `${{ secrets.EM_REPOS_TOKEN || github.token }}`. A remote that is not on github.com gets a
+  commented placeholder and
+  `warn: em ci init: the model's repository (<remote>) is not on github.com - <path> has a commented placeholder …`.
+- **Which models.** Those, of the argument's models, whose code map places an element in
+  `<id>`. Each has to compile, as for the conformance job's checkouts.
+- **Refusals** (exit 1, nothing written), each prefixed `em ci init:`
+  - `--for-repo <id>: no repo "<id>" is declared under `repos:` in <system.yaml> (declared: …)`
+  - ``--for-repo self: `self` is the model's own repository - run `em ci init` without --for-repo for it``
+  - ``--for-repo <id>: repo "<id>" is marked `deferred: true` …``
+  - `--for-repo <id>: no code map places an element in repo "<id>" …`
+  - `--for-repo <id>: no system.yaml governs <model> …`
+  - ``cannot read the remote of the model's repository (… has no usable `origin`) - pass --model-remote <remote>``
+  - `repo "<id>" has no checkout here … or pass --out <path> and copy the file in`
+  - `<path> was generated for repo "<other>", not "<id>" - re-run with --force to replace it`
+  - `--out is only for --for-repo <id>` (and the same for `--model-remote`)
+- **Markers, `--check`, `--force`** work as for the other two files, with the marker
+  `GENERATED:em-bindings`. `--check` prints `ok`, `missing`, `stale`, `can't verify`,
+  `different models` or `different repository` for the one file and exits 1 on anything but
+  `ok`. The block is `stale` when the model repository's remote or the set of models changes.
+  The `on:` block is in the header, outside the markers: it is written when the file is created
+  and is the repository's after that.
+- `em upgrade` has no step for this file. Its block names no `em` version, so an upgrade does
+  not make it stale.
+
+```bash
+em ci init checkout/checkout.em --for-repo checkout-svc
+# installed /work/checkout-svc/.github/workflows/em-bindings.yml
+# commit it in checkout-svc. A private model repository needs the Actions secret EM_REPOS_TOKEN there (docs/ci.md#the-token-that-reads-the-models-repository)
+em ci init system.yaml --for-repo checkout-svc --check
+em ci init system.yaml --for-repo payments-svc --out /tmp/em-bindings.yml --model-remote git@github.com:acme/storefront-model.git
+```
 
 ### Multi-model form: `em ci init <system.yaml>`
 
