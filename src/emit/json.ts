@@ -245,7 +245,14 @@ export const GENERATOR_VERSION: string = JSON.parse(
 // apart from this version string. A code map that cannot be read or parsed adds its
 // `code-map-invalid` diagnostics to `diagnostics` and publishes no places; like the doc-join
 // diagnostics it does not block the export (`em validate` is the gate). Additive-only.
-export const SCHEMA_VERSION = "1.23";
+// 1.24 (em 1.25.0): ONE bump for the whole release — later 1.25.0 changes append their additions
+// to this paragraph instead of bumping again.
+//  - GH #611: `model.namespace: string | null` — the header's `namespace "Name"` clause as
+//    written (one TypeSpec namespace name, dots allowed: `"OperationsApi"`, `"Acme.Operations"`),
+//    `null` when the header has none. It is the namespace `em api generate` writes; with `null`
+//    the generator derives the namespace from `model.name` exactly as before. Always present.
+// Additive-only.
+export const SCHEMA_VERSION = "1.24";
 
 export interface ExportResult {
   /** Pretty-printed JSON, no trailing newline. */
@@ -412,6 +419,8 @@ export interface ExportDoc {
     key: string;
     /** MIL-235, schema 1.15: the header's `owner "Team"[, …]` entries as written; `[]` when none. */
     owner: string[];
+    /** GH #611, schema 1.24: the header's `namespace "Name"` clause as written; `null` when none. */
+    namespace: string | null;
     personas: string[];
     contexts: string[];
     hasAutomation: boolean;
@@ -811,6 +820,8 @@ export function buildExportDoc(
       key: computeModelKey(model, path),
       // MIL-235, schema 1.15 — see SCHEMA_VERSION's own doc comment.
       owner: [...(model.owner ?? [])],
+      // GH #611, schema 1.24 — see SCHEMA_VERSION's own doc comment.
+      namespace: model.namespace ?? null,
       personas: model.personas,
       contexts: model.contexts,
       hasAutomation: model.hasAutomation,

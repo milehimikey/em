@@ -1916,6 +1916,70 @@ describe("model header owner (MIL-235)", () => {
   });
 });
 
+// GH #611: `namespace "Name"` on the header sets the contract's TypeSpec namespace.
+describe("model header namespace (GH #611)", () => {
+  it("parses one quoted namespace after a quoted or an unquoted name, as written", () => {
+    expect(parse(`model "Operations" namespace "OperationsApi"\n`)).toMatchObject({ name: "Operations", namespace: "OperationsApi", owner: [] });
+    expect(parse(`model Operations namespace "OperationsApi"\n`)).toMatchObject({ name: "Operations", namespace: "OperationsApi" });
+    expect(parse(`model "Operations" namespace "Acme.Operations"\n`).namespace).toBe("Acme.Operations");
+    expect(parse(`model "Operations" namespace "_ops_2"\n`).namespace).toBe("_ops_2");
+    // Kept as written, never re-cased; TypeSpec is case-sensitive, so `Model` is not the keyword.
+    expect(parse(`model "Operations" namespace "operationsApi.Model"\n`).namespace).toBe("operationsApi.Model");
+  });
+
+  it("works with `owner` in either order, for a quoted and an unquoted name", () => {
+    const want = { name: "Operations", owner: ["@acme/ops", "@acme/sre"], namespace: "OperationsApi" };
+    expect(parse(`model "Operations" owner "@acme/ops", "@acme/sre" namespace "OperationsApi"\n`)).toMatchObject(want);
+    expect(parse(`model "Operations" namespace "OperationsApi" owner "@acme/ops", "@acme/sre"\n`)).toMatchObject(want);
+    expect(parse(`model Operations owner "@acme/ops", "@acme/sre" namespace "OperationsApi"\n`)).toMatchObject(want);
+    expect(parse(`model Operations namespace "OperationsApi" owner "@acme/ops", "@acme/sre"\n`)).toMatchObject(want);
+    // An owner whose own text ends in the clause word is still one owner, not a namespace clause.
+    expect(parse(`model "Operations" owner "the namespace " namespace "OperationsApi"\n`)).toMatchObject({
+      owner: ["the namespace"],
+      namespace: "OperationsApi",
+    });
+  });
+
+  it("is null with no clause, and a quoted name containing the word is never split", () => {
+    expect(parse(`model "Operations"\n`).namespace).toBeNull();
+    expect(parse(`slice "S" {\n  command Do\n}\n`).namespace).toBeNull();
+    expect(parse(`model "Operations" owner "@acme/ops"\n`).namespace).toBeNull();
+    expect(parse(`model "Namespace Tools"\n`)).toMatchObject({ name: "Namespace Tools", namespace: null });
+    expect(parse(`model "Big namespace "\n`)).toMatchObject({ name: "Big namespace ", namespace: null });
+    expect(parse(`model "A namespace "B" thing"\n`).namespace).toBeNull();
+    // The bare word with no quoted value after it is part of an unquoted name.
+    expect(parse(`model Shared namespace\n`)).toMatchObject({ name: "Shared namespace", namespace: null });
+    // Case-sensitive, like `owner`.
+    expect(parse(`model Shared Namespace "X"\n`).namespace).toBeNull();
+  });
+
+  it("refuses a value that is not a TypeSpec namespace name, with exact messages", () => {
+    const shape =
+      "a TypeSpec namespace name: identifiers of letters, digits and `_` (not starting with a digit), " +
+      'joined by dots, e.g. `namespace "OperationsApi"` or `namespace "Acme.Operations"`';
+    const notAName = (v: string) => `line 1: \`namespace "${v}"\` is not ${shape}`;
+    expect(() => parse(`model "X" namespace ""\n`)).toThrow(`line 1: \`namespace\` needs ${shape}`);
+    expect(() => parse(`model "X" namespace "  "\n`)).toThrow(`line 1: \`namespace\` needs ${shape}`);
+    for (const bad of ["Operations Api", "operations-api", "2Fast", "Acme..Operations", ".Acme", "Acme.", "Acme.2x", "Opérations", "A$B"]) {
+      expect(() => parse(`model "X" namespace "${bad}"\n`), bad).toThrow(notAName(bad));
+    }
+    expect(() => parse(`model "X" namespace "model"\n`)).toThrow(
+      'line 1: `namespace "model"` uses `model`, a word TypeSpec reserves — pick another name (TypeSpec is case-sensitive, so `Model` is fine)',
+    );
+    expect(() => parse(`model "X" namespace "Acme.interface"\n`)).toThrow("uses `interface`, a word TypeSpec reserves");
+  });
+
+  it("refuses two names, a repeated clause and trailing junk", () => {
+    expect(() => parse(`model "X" namespace "A", "B"\n`)).toThrow("line 1: `namespace` takes one name — a model's contract has one namespace");
+    expect(() => parse(`model "X" namespace "A" namespace "B"\n`)).toThrow(
+      `line 1: unrecognized text after the \`namespace\` clause: 'namespace "B"'`,
+    );
+    expect(() => parse(`model "X" namespace "A" extra\n`)).toThrow("line 1: unrecognized text after the `namespace` clause: 'extra'");
+    expect(() => parse(`model "X" namespace "A" owner "B" extra\n`)).toThrow("line 1: unrecognized text after the `owner` clause: 'extra'");
+    expect(() => parse(`model "X" namespace "A\n`)).toThrow("line 1: unterminated string literal in 'namespace' clause");
+  });
+});
+
 // MIL-265: first-class invariants — a standalone `invariant` line after a command or event.
 describe("standalone `invariant` line (MIL-265)", () => {
   const PLACEMENT = "`invariant` is only valid after a command or event — a rule guards the decision that records a fact";

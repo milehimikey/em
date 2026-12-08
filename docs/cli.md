@@ -863,7 +863,12 @@ the source text, so a consumer can tell whether an export is stale without re-ru
 - `source` — `{ path, sha256 }`; `path` is exactly what was passed on the command line. (This is
   the *document's* provenance — the `.em` file itself. Not to be confused with a slice's own
   `source`, below: same key name, different scope and shape.)
-- `model` — `name`, `key`, `personas`, `contexts`, `hasAutomation`, `version`, `types`, `scalars`, `enums`, `slices`, `arrows`, `edges`.
+- `model` — `name`, `key`, `owner`, `namespace`, `personas`, `contexts`, `hasAutomation`, `version`, `types`, `scalars`, `enums`, `slices`, `arrows`, `edges`.
+  - `namespace` (added in schema `1.24`, GH #611) is the header's
+    [`namespace "Name"` clause](dsl.md#model-namespace) as written: the TypeSpec namespace of the
+    generated contract, one name, dots allowed (`"OperationsApi"`, `"Acme.Operations"`). `null`
+    when the header has no clause; the contract's namespace is then `name` in PascalCase. Always
+    present.
   - `scalars` (added in schema `1.21`, GH #477) is the model's declared `scalar Name: base`
     identity-alias declarations, in document order: `{ ref, name, base, line }` — `ref` is
     `scalars/<slug(name)>` (its own namespace, never `types/…`), `base` the matched public
@@ -1214,6 +1219,8 @@ never depends on the directory `em api generate` ran from. The header carries **
 hash**: the file is a pure function of the public surface, so an internal-only `.em` edit
 (a non-public element, an internal field, a comment) leaves it byte-identical — no regenerate,
 no contract-file diff for CODEOWNERS to route, no stale contract for the API-first gate.
+A [`namespace` clause](dsl.md#model-namespace) on the model header changes the namespace inside
+the file, never this path: the file is still named after the model key.
 
 ### `em api generate`
 
@@ -1225,8 +1232,25 @@ no contract-file diff for CODEOWNERS to route, no stale contract for the API-fir
 Refuses (exits 1, prints the diagnostics, writes nothing) when the model has errors — including
 `public-field-type-unresolved` (see "Strict public types" in [dsl.md](dsl.md#strict-public-types)).
 
-What it emits — one `namespace <ModelName>`, no imports, no decorators, no `@versioned` (one
-release train; versioning is not modeled):
+What it emits — one `namespace`, no imports, no decorators, no `@versioned` (one
+release train; versioning is not modeled).
+
+**The namespace** is the model name in PascalCase (`model "Order Fulfilment"` gives
+`namespace OrderFulfilment`), unless the model header sets it (GH #611):
+
+```
+model "Operations" namespace "OperationsApi"     # namespace OperationsApi { … }
+model "Operations" namespace "Acme.Operations"   # namespace Acme.Operations { … }
+```
+
+Set it when the model name collides with another global TypeSpec declaration in a program that
+imports the contract (a library's `interface Operations`, say). The value is used as written and
+must be a legal TypeSpec namespace name; the rules are in
+[dsl.md](dsl.md#model-namespace). There is no `--namespace` flag, on purpose: the setting lives
+in the model so that every command that regenerates the contract gets the same text. A model
+with no clause generates byte-identical text to em 1.24.
+
+Inside the namespace:
 
 - **`public` commands** → one `model` (the request payload, same shape as an event's) plus
   `interface Commands { op <command>(payload: <Model>): void; }` — the write API (GH #445). The
@@ -1319,6 +1343,10 @@ examples.
 
 1. **Current?** — regenerates the contract from the working-tree model and compares it, as text,
    with the committed contract file (only public-surface changes can make it stale). `missing` or `stale` → exit 1, with the regenerate command.
+   The namespace comes from the model header's [`namespace` clause](dsl.md#model-namespace)
+   (GH #611), so `check`, the `--slice-ready` contract gate, the MCP `api_check` tool and
+   `em engagement plan` need no extra input to agree with `em api generate`. Adding, changing or
+   removing the clause makes the contract `stale` until it is regenerated.
 2. **Annotation** (with `--base`) — compiles the model at `<rev>` and at the working tree and
    diffs the public surfaces structurally. Every change is printed as `additive: …` or
    `breaking: …`. Annotation only: it informs the reviewer and **never** changes the exit code.
@@ -1326,7 +1354,9 @@ examples.
    validation error (e.g. a pre-1.14 free-text public type) does not block the diff.
 
 Elements are identified by kind and name (`event.order-submitted`, `type.line-item`), not by
-slice, so moving an element between slices is not a contract change.
+slice, so moving an element between slices is not a contract change. The `--base` annotation
+covers elements, fields and types only: a changed `namespace` clause is not listed there, though
+step 1 reports the contract stale and every importer must change the name it uses.
 
 | Change | Annotation |
 |---|---|

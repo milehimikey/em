@@ -682,7 +682,9 @@ that pull requests which each fill in one entry merge without conflicts.
 
 ### GH #611: the TypeSpec namespace is set in the model header
 
-Not merged yet. The pull request for GH #611 replaces this line.
+New model header clause, and export schema 1.23 → **1.24** ([dsl.md](dsl.md#model-namespace)). `model "Operations" namespace "OperationsApi"` sets the TypeSpec namespace `em api generate` writes, in place of the model name in PascalCase. Use it when the model name collides with another global TypeSpec declaration. `em api check`, the `--slice-ready` contract gate, the MCP tools and `em engagement plan` read it from the model, so there is no flag. The contract file name does not change. `em export` adds `model.namespace` (`null` with no clause). Additive.
+
+No action needed: a model with no clause generates a byte-identical contract. **Readers of the export** that check `schemaVersion` for an exact match need `1.24`. **If you add or change the clause,** run `em api generate` and tell the teams that import the contract: their `using <Name>;` changes.
 
 ### GH #612: one interface per resource, opt-in
 

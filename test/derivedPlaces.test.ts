@@ -62,7 +62,7 @@ describe("derived places (GH #529)", () => {
   it("no code map: export and query carry no places key at all", () => {
     rmSync(mapPath(), { force: true });
     const text = em(["export", "shop.em"], dir).stdout;
-    expect(JSON.parse(text).schemaVersion).toBe("1.23");
+    expect(JSON.parse(text).schemaVersion).toBe("1.24");
     expect(text).not.toContain('"places"');
     expect(text).not.toContain('"placedBy"');
     const q = em(["query", "slices", "shop.em", "--json"], dir).stdout;

@@ -206,6 +206,10 @@ export interface NormalizedModel {
    *  none. Optional so hand-built models (e.g. render/sliceDiagram.ts's extraction) need not
    *  carry it; readers treat absent as `[]`. */
   owner?: string[];
+  /** `model "Name" namespace "OperationsApi"` (GH #611) — the contract's TypeSpec namespace as
+   *  written; `null`/absent when the header has no clause (the namespace is then the PascalCase
+   *  model name). Optional for the same reason `owner` is. */
+  namespace?: string | null;
   personas: string[];
   contexts: string[];
   hasAutomation: boolean;
@@ -459,6 +463,7 @@ export function normalize(ast: ModelNode): NormalizedModel {
     name: ast.name,
     nameDeclared: ast.nameDeclared,
     owner: [...ast.owner],
+    namespace: ast.namespace,
     personas,
     contexts,
     hasAutomation,

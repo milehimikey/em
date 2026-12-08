@@ -270,6 +270,10 @@ export interface ModelNode {
    *  written, in declaration order — `[]` when the header names none. No handle-shape check
    *  here (MIL-234 defines one); `em system` reads it from the export as each model's owner. */
   owner: string[];
+  /** `model "Name" namespace "OperationsApi"` (GH #611): the TypeSpec namespace `em api generate`
+   *  writes instead of the PascalCase model name, as written (already checked to be a legal
+   *  TypeSpec namespace name); `null` when the header has no clause. */
+  namespace: string | null;
   /** Declared persona lanes, in order. */
   personas: string[];
   /** Declared context/concept lanes, in order. */

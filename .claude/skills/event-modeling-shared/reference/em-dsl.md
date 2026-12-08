@@ -349,7 +349,9 @@ deps; only rarer formats (ps, eps, ...) need `rsvg-convert`.
 ## Grammar
 
 ```
-model "Name" [owner "@org/team"] # diagram title; optional owning team(s), as CODEOWNERS handles
+model "Name" [owner "@org/team"] [namespace "ApiName"]
+                                 # diagram title; optional owning team(s), as CODEOWNERS handles;
+                                 # optional TypeSpec namespace of the generated contract
 
 persona Name                     # a UI swimlane row (actor)
 context Name                     # an event swimlane row (bounded context / aggregate)
@@ -503,6 +505,16 @@ enum Name { member, ... }           # closed named value set, reusable from any 
   as-is) still parses and is kept as written, but `em validate` warns `owner-not-a-handle` and
   `em system codeowners` skips it. Exported as `model.owner: string[]`. It replaces a 1.0
   `system.yaml`'s per-model `owner:`.
+- **`namespace`** (model header, GH #611): `model "Operations" namespace "OperationsApi"`. The
+  TypeSpec namespace `em api generate` writes, instead of the model name in PascalCase. Use it
+  when the model name collides with another global TypeSpec declaration. One name, used as
+  written: identifiers of ASCII letters, digits and `_` (not starting with a digit, not a word
+  TypeSpec reserves), joined by dots (`"Acme.Operations"`). Anything else is a parse error.
+  `owner` and `namespace` may come in either order. The model name, the model key and the
+  contract file name do not change. `em api check`, the `--slice-ready` contract gate, the MCP
+  tools and `em engagement plan` read it from the model, so there is no flag. Adding or changing
+  it makes the committed contract stale until `em api generate` runs. Exported as
+  `model.namespace: string | null`.
 - **`tag`** (events only): declares a DCB (Dynamic Consistency Boundary) tag key. Three forms:
   a trailing `tag` on a field line inside the event's `{ … }` block (`priceId: UUID tag`, or
   typeless `priceId tag`) — an identity tag, key defaults to the field's own name; a bare field
