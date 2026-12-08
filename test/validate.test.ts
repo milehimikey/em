@@ -2332,6 +2332,92 @@ slice "S" {
 
 // MIL-235: a `consumes` contract ref names a public element by kind + slug only, so public
 // names must be unique per kind within one model.
+describe("resources: a view's `resource` clause and `api per-resource` (GH #612)", () => {
+  const codes = ["view-resource-unknown-context", "api-resource-unresolved", "api-resource-name-collision"];
+  const resourceDiags = (src: string) => diagsFor(src).filter((d) => codes.includes(d.code));
+  const BODY = `context Orders
+context Billing
+slice "Submit" {
+  ui Cart
+  command Submit Order public
+  event Order Submitted @Orders
+}
+slice "Open" {
+  view Open Orders public from "Order Submitted"
+  ui Board
+}
+`;
+
+  it("is silent on a model that uses neither clause, and on a well-formed model that uses both", () => {
+    expect(resourceDiags(BODY)).toEqual([]);
+    expect(resourceDiags(`model "Shop" api per-resource\n${BODY}`)).toEqual([]);
+    expect(resourceDiags(`model "Shop" api per-resource\n${BODY.replace("view Open Orders public", "view Open Orders resource Billing public")}`)).toEqual([]);
+  });
+
+  it("errors `view-resource-unknown-context` when `resource` names no context — with or without the header clause, public or not", () => {
+    for (const header of ["", `model "Shop" api per-resource\n`]) {
+      const diags = resourceDiags(`${header}${BODY.replace("view Open Orders public", "view Open Orders resource Shipping")}`);
+      expect(diags, header).toHaveLength(1);
+      expect(diags[0]).toMatchObject({ code: "view-resource-unknown-context", severity: "error", line: header === "" ? 9 : 10 });
+      expect(diags[0].message).toBe(
+        'view "Open Orders" has `resource Shipping`, but the model has no context "Shipping" — its contexts are "Orders", "Billing" ' +
+          '(quote a name of several words: `resource "Order Management"`)',
+      );
+    }
+    // Context names match exactly, as `@Context` tags do.
+    expect(resourceDiags(BODY.replace("view Open Orders public", "view Open Orders resource orders"))).toHaveLength(1);
+  });
+
+  it("errors `api-resource-unresolved` for a public command or view with no context — only under `api per-resource`", () => {
+    const loose = `${BODY}slice "Poke" {\n  ui Poker\n  command Poke public\n}\nslice "Orphan" {\n  view Orphan public\n  ui Orphanage\n}\nslice "Internal" {\n  view Hidden\n  ui Hider\n}\n`;
+    expect(resourceDiags(loose)).toEqual([]);
+    const diags = resourceDiags(`model "Shop" api per-resource\n${loose}`);
+    expect(diags.map((d) => d.code)).toEqual(["api-resource-unresolved", "api-resource-unresolved"]);
+    expect(diags[0].message).toBe(
+      'public command "Poke" has no resource: its slice records no event, so it has no context — `api per-resource` needs one to choose the command\'s interface',
+    );
+    expect(diags[1].message).toBe(
+      'public view "Orphan" has no resource: it has no source event to take a context from — add `resource <Context>` to the view (`api per-resource` needs one to choose its interface)',
+    );
+    // The clause is the fix for the view.
+    expect(resourceDiags(`model "Shop" api per-resource\n${loose.replace("view Orphan public", "view Orphan resource Billing public")}`).map((d) => d.message)).toEqual([
+      diags[0].message,
+    ]);
+  });
+
+  it("errors `api-resource-name-collision` for an interface named Events, like another context's, or like a contract declaration", () => {
+    const one = (context: string, extra = "") =>
+      `model "Shop" api per-resource\n${extra}slice "Submit" {\n  ui Cart\n  command Submit Order public\n  event Order Submitted @${context}\n}\n`;
+    expect(resourceDiags(one("Orders"))).toEqual([]);
+    expect(resourceDiags(one("Events")).map((d) => d.message)).toEqual([
+      'context "Events" would generate `interface Events`, the same name as `interface Events`, which holds the model\'s public events — ' +
+        "rename one of them (`api per-resource` names each interface after its context)",
+    ]);
+    // A command, event, view, type, scalar or enum the contract declares under the same name.
+    expect(resourceDiags(one("Submit order")).map((d) => d.message)).toEqual([
+      'context "Submit order" would generate `interface SubmitOrder`, the same name as the contract\'s declaration for command "Submit Order" — ' +
+        "rename one of them (`api per-resource` names each interface after its context)",
+    ]);
+    const typed = `model "Shop" api per-resource\ntype Money { amount: decimal }\ntype Unused { a: string }\nslice "Submit" {\n  ui Cart\n  command Submit Order public { total: Money }\n  event Order Submitted @CONTEXT\n}\n`;
+    expect(resourceDiags(typed.replace("CONTEXT", "money")).map((d) => d.message)).toEqual([
+      'context "money" would generate `interface Money`, the same name as the contract\'s declaration for type "Money" — ' +
+        "rename one of them (`api per-resource` names each interface after its context)",
+    ]);
+    // A declared type the public surface does not reach is not in the contract: no collision.
+    expect(resourceDiags(typed.replace("CONTEXT", "Unused"))).toEqual([]);
+
+    // Two contexts whose names PascalCase alike: the second one is refused.
+    const twins = `model "Shop" api per-resource\ncontext Order Mgmt\ncontext order-mgmt\nslice "A" {\n  ui Cart\n  command Submit Order public\n  event Order Submitted @Order Mgmt\n}\nslice "B" {\n  ui Desk\n  command Cancel Order public\n  event Order Cancelled @order-mgmt\n}\n`;
+    const diags = resourceDiags(twins);
+    expect(diags).toHaveLength(1);
+    expect(diags[0]).toMatchObject({ code: "api-resource-name-collision", severity: "error", line: 11 });
+    expect(diags[0].message).toContain('context "order-mgmt" would generate `interface OrderMgmt`, the same name as the interface of context "Order Mgmt"');
+    // No collision without the header clause, or while only one of the twins has a public operation.
+    expect(resourceDiags(twins.replace(" api per-resource", ""))).toEqual([]);
+    expect(resourceDiags(twins.replace("command Cancel Order public", "command Cancel Order"))).toEqual([]);
+  });
+});
+
 describe("public-name-not-unique (MIL-235)", () => {
   const TWO_PUBLIC = `model "Shop"
 slice "Place" {

@@ -78,8 +78,8 @@ Goal: a structurally complete, **validated** model with correct patterns and swi
    story's slices live in `<slug>/<slug>.em` with its docs in `<slug>/slices/` — do this before any
    doc is wired, so nothing moves twice. **A storyline that reads another story's events declares
    `after` it** (`storyline-reads-without-after` flags the ones you miss); two stories that run in
-   parallel read nothing from each other. Then group events into **contexts** (bounded contexts /
-   aggregates) — ask which events share a consistency boundary and who owns them. Classify each
+   parallel read nothing from each other. Then group events into **contexts** (one
+   consistency boundary each: one aggregate, or a parent and its parts) — ask which events share a consistency boundary and who owns them. Classify each
    slice as one of the 4 patterns. **Share the slice between every automation or translation and
    the command it triggers** (the reaction — processor/translation — together with the command
    and event it produces; the read model it watches, if any, stays in the slice before). A

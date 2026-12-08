@@ -27,7 +27,15 @@ import { GENERATOR_NAME, GENERATOR_VERSION } from "./json.js";
 // learns the member set without parsing the generated `.tsp`. Bumped on its own, same per-
 // ticket cadence this file has followed since 1.0 (no "one bump per release" precedent here,
 // unlike `em export`'s `SCHEMA_VERSION`). Additive only.
-export const API_SURFACE_SCHEMA_VERSION = "1.2";
+// 1.3 (GH #612, "one interface per resource"): every entry of `commands` and `views` gains
+// `context` and `resource` (`string | null`). `context` is the element's own context: for a
+// command, the context of the first event its slice records; for a view, the context of its
+// first source. `resource` is the resource it belongs to — a view's `resource <Context>` clause
+// when it has one, otherwise the same value as `context`. Both are reported whether or not the
+// model header says `api per-resource`; under that clause `resource` is the context whose
+// interface holds the op in the generated contract. `null` when the element has no context.
+// `events` entries are unchanged. Additive only.
+export const API_SURFACE_SCHEMA_VERSION = "1.3";
 
 export function buildApiSurfaceJson(r: ApiSurfaceReport): string {
   const doc = {

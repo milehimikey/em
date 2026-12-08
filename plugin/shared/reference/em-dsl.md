@@ -350,12 +350,14 @@ deps; only rarer formats (ps, eps, ...) need `rsvg-convert`.
 ## Grammar
 
 ```
-model "Name" [owner "@org/team"] [namespace "ApiName"]
+model "Name" [owner "@org/team"] [namespace "ApiName"] [api per-resource]
                                  # diagram title; optional owning team(s), as CODEOWNERS handles;
-                                 # optional TypeSpec namespace of the generated contract
+                                 # optional TypeSpec namespace of the generated contract;
+                                 # optional: one contract interface per resource (see Clauses)
 
 persona Name                     # a UI swimlane row (actor)
-context Name                     # an event swimlane row (bounded context / aggregate)
+context Name                     # an event swimlane row: one consistency boundary
+                                 # (one aggregate, or a parent and its parts; see methodology.md)
 
 storyline "Name" [source "url"] [after "Other"] {   # optional chapter grouping slices (see Storylines)
   slice "Name" { ... }
@@ -369,6 +371,7 @@ slice "Name" [source "url"] {    # one vertical time step (a column); source is 
   view Free Text from "Event A", "Event B"   # read model fed by event(s)
   view Free Text from "Event A" updates from "Event B", "Event C"   # B, C keep rows current: read, never drawn (see Clauses)
   view Free Text again from "Event C"        # later instance of an evolving read model (see Clauses)
+  view Free Text from "Event A" resource Context   # its resource, when not its first source's context (see Clauses)
   event Free Text @Context       # recorded fact; @Context picks its row (defaults to "Domain")
   processor Free Text from "View"   # automation; aliases: automation | saga | translation
   translation Free Text consumes other-model:event.slug   # binds another model's public event/view
@@ -386,7 +389,7 @@ enum Name { member, ... }           # closed named value set, reusable from any 
 |---|---|---|---|---|
 | `ui` | persona | screen / interface | `@Persona` | `note`, `issue`, `divergence`, `{ fields }` |
 | `command` | API | state-changing request | — | `note`, `issue`, `divergence`, `renamed from`, `{ fields }`, standalone `invariant` line |
-| `view` | API | read model / projection | — | `from "Event"…`, `note`, `issue`, `divergence`, `public`, `{ fields }` |
+| `view` | API | read model / projection | — | `from "Event"…`, `resource`, `note`, `issue`, `divergence`, `public`, `{ fields }` |
 | `event` | context | recorded fact (past tense); `event A \| B @Context` = alternative outcomes of ONE command, one slice, one shared cell | `@Context` | `note`, `issue`, `divergence`, `public`, `tag`, `renamed from`, `loops-to`, field-level `assigned`, `{ fields }`, standalone `invariant` line |
 | `processor` / `automation` / `saga` / `translation` | automation | system reaction / adapter | — | `from "…"`, `note`, `issue`, `divergence`, `{ fields }`; `translation` only: `consumes` |
 
@@ -516,6 +519,23 @@ enum Name { member, ... }           # closed named value set, reusable from any 
   tools and `em engagement plan` read it from the model, so there is no flag. Adding or changing
   it makes the committed contract stale until `em api generate` runs. Exported as
   `model.namespace: string | null`.
+- **`api per-resource`** (model header, GH #612) and **`resource`** (view): opt-in grouping of
+  the generated contract. `model "Shop" api per-resource` makes `em api generate` emit one
+  `interface <Context>` per resource, holding that resource's public commands and views
+  together, in place of `interface Commands` / `interface Views`. Public events stay in
+  `interface Events`. With no clause the contract is byte-identical to before. `api` takes the
+  one bare value `per-resource` (anything else is a parse error) and may come in any order with
+  `owner` and `namespace`. A resource is a context. A command's resource is always its own
+  context (the context of the first event its slice records). A view's resource is the context
+  of its first source (first `from` event, or its own slice's first event), unless the view says
+  `resource Billing` or `resource "Order Management"` (quote a name of several words). The name
+  must be a context of the model: `view-resource-unknown-context` otherwise, on every model.
+  Under the header clause `em validate` also errors on a public command or view with no
+  resource (`api-resource-unresolved`) and on an interface name that is taken
+  (`api-resource-name-collision`: a context named `Events`, two contexts that PascalCase alike,
+  or a context named like a model the contract declares). `em api surface --json` reports
+  `context` and `resource` on every public command and view, clause or not. Exported as
+  `model.api: "per-resource" | null` and, on a view, `resource: string | null`.
 - **`tag`** (events only): declares a DCB (Dynamic Consistency Boundary) tag key. Three forms:
   a trailing `tag` on a field line inside the event's `{ … }` block (`priceId: UUID tag`, or
   typeless `priceId tag`) — an identity tag, key defaults to the field's own name; a bare field
@@ -991,6 +1011,8 @@ not the prose above has caught up yet. `--slice-ready <key>`-only codes are excl
 | `again-batches-writes` | warning | Continuation batches several writes | Place the primary view straight after each write (one `again` instance per write, naming only that write's event); keep a batch continuation for secondary views only (docs/storyline.md). |
 | `again-restates-sources` | warning | Continuation restates sources an earlier instance already read | Name only the events that changed the view since the previous instance on the `again` line; the view's field sources are the union across instances, so nothing is lost (docs/dsl.md#view--again). |
 | `alternative-events-no-command` | error | Alternative events without a command | Add the command whose decision records one of the alternatives, in the same slice. |
+| `api-resource-name-collision` | error | Resource interface name collides | Rename the context or the declaration it collides with: `api per-resource` names each interface after its context, and `Events` is taken. |
+| `api-resource-unresolved` | error | Public command or view has no resource | Add `resource <Context>` to the view, or record an event in the command's slice; `api per-resource` needs a context to choose the interface. |
 | `arrow-backward` | error | Backward arrow | Restructure so the target comes later. |
 | `arrow-unresolved-source` | error | Arrow source unresolved | Fix the arrow's source name. |
 | `arrow-unresolved-target` | error | Arrow target unresolved | Fix the arrow's target name. |
@@ -1108,6 +1130,7 @@ not the prose above has caught up yet. `--slice-ready <key>`-only codes are excl
 | `view-from-unresolved` | error | Unknown event source | Fix the `from` reference to name an existing event. |
 | `view-lookup-source` | warning | View reads an event only as a lookup | Carry the field on the event that creates this view's own row instead; if this is a genuine cross-context row change, accept it on the shape exit gate (docs/validation.md#the-shape-exit-gate) rather than fixing it (docs/patterns.md#state-view). |
 | `view-no-source` | warning | Read model without source | Add `from "Event"`, or place the view in a slice with an event. |
+| `view-resource-unknown-context` | error | `resource` names no context | Name one of the model's contexts in the view's `resource` clause (quote a name of several words), or declare the context. |
 | `write-far-from-read` | warning | Write with no read slice near its right | Place the view the write's event lands in straight after the write (a continuation slice, `view X again from "<Event>"`); keep a batch continuation for secondary views only (docs/storyline.md). |
 <!-- GENERATED:validate-rules:end -->
 

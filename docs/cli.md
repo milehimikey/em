@@ -923,12 +923,19 @@ the source text, so a consumer can tell whether an export is stale without re-ru
 - `source` — `{ path, sha256 }`; `path` is exactly what was passed on the command line. (This is
   the *document's* provenance — the `.em` file itself. Not to be confused with a slice's own
   `source`, below: same key name, different scope and shape.)
-- `model` — `name`, `key`, `owner`, `namespace`, `personas`, `contexts`, `hasAutomation`, `version`, `types`, `scalars`, `enums`, `slices`, `arrows`, `edges`.
+- `model` — `name`, `key`, `owner`, `namespace`, `api`, `personas`, `contexts`, `hasAutomation`, `version`, `types`, `scalars`, `enums`, `slices`, `arrows`, `edges`.
   - `namespace` (added in schema `1.24`, GH #611) is the header's
     [`namespace "Name"` clause](dsl.md#model-namespace) as written: the TypeSpec namespace of the
     generated contract, one name, dots allowed (`"OperationsApi"`, `"Acme.Operations"`). `null`
     when the header has no clause; the contract's namespace is then `name` in PascalCase. Always
     present.
+  - `api` (added in schema `1.24`, GH #612) is the header's
+    [`api per-resource` clause](dsl.md#one-interface-per-resource): `"per-resource"`, or `null`
+    when the header has no clause (the contract then keeps `interface Commands` and
+    `interface Views`). Always present. In the same schema every element gains `resource`: a
+    view's `resource <Context>` clause as written, `null` on a view without one and on every
+    other kind. The export carries what the model says; the resolved resource of each public
+    command and view is in [`em api surface`](#em-api-surface).
   - `scalars` (added in schema `1.21`, GH #477) is the model's declared `scalar Name: base`
     identity-alias declarations, in document order: `{ ref, name, base, line }` — `ref` is
     `scalars/<slug(name)>` (its own namespace, never `types/…`), `base` the matched public
@@ -1327,6 +1334,10 @@ Inside the namespace:
   `@@publish(...)`) and an AsyncAPI document falls out of the downstream toolchain.
 - **`public` views** → one `model` each plus `interface Views { op get<View>(): <View>; }` — the
   read API. A repeated view (`view X again`) contributes its first public instance only.
+- **With `api per-resource` in the model header** (GH #612, opt-in) → the same models, but no
+  `interface Commands` or `interface Views`. Each resource gets one `interface <Context>`
+  holding its public commands' ops and its public views' ops together; `interface Events` is
+  unchanged. See [One interface per resource](#one-interface-per-resource) below.
 - **Declared `type`s** reachable from any of the above → one `model` each.
 - **Declared identity [scalars](dsl.md#identity-scalars)** reachable from any of the above → one
   `scalar Name extends …;` declaration each (GH #477), alongside the table scalars below — never
@@ -1341,6 +1352,44 @@ decorators. A public element's model-declared invariants (MIL-265) become one `/
 line each, in declaration order, inside the element's `model` — a command's payload model
 included — so tightening a rule changes the committed contract; an internal element's
 invariants never appear. Field types map through the fixed public type table only:
+
+<a id="one-interface-per-resource"></a>
+**One interface per resource** (GH #612). A model whose header says
+[`api per-resource`](dsl.md#one-interface-per-resource) gets its command and view ops grouped by
+resource. A resource is a context:
+
+```
+model "Shop" api per-resource
+```
+
+```tsp
+interface Events { op onOrderSubmitted(payload: OrderSubmitted): void; }
+
+interface Orders {
+  op submitOrder(payload: SubmitOrder): void;
+  op getOpenOrders(): OpenOrders;
+}
+
+interface Billing {
+  op raiseInvoice(payload: RaiseInvoice): void;
+  op getLedger(): Ledger;
+}
+```
+
+- A command's resource is its context: the context of the first event its slice records. A
+  view's resource is the context of its first source, unless the view has a
+  `resource <Context>` clause.
+- The interface is named after the context in PascalCase. Interfaces follow the model's context
+  order; inside one, commands come first and then views, each in timeline order. A context with
+  no public command or view gets no interface.
+- Every `model`, `scalar` and `enum` block, and `interface Events`, is the same text in the same
+  place as without the clause. The resource interfaces come last.
+- There is no `--per-resource` flag, for the same reason there is no `--namespace` flag. A model
+  with no clause generates byte-identical text to em 1.24.
+- `em validate` refuses what cannot be generated, so nothing is written: a public command or
+  view with no resource (`api-resource-unresolved`), an interface name that is already taken
+  (`api-resource-name-collision`), a `resource` clause naming no context
+  (`view-resource-unknown-context`).
 
 | em type | TypeSpec |
 |---|---|
@@ -1438,6 +1487,7 @@ step 1 reports the contract stale and every importer must change the name it use
 | optional field added — on a command (input) | additive |
 | invariant added, or its rule text changed — on a public command or event (MIL-265) | breaking (the contract got tighter) |
 | invariant removed — on a public command or event (MIL-265) | additive (looser) |
+| a command's or view's op moved to another interface (GH #612): `api per-resource` added or removed, a view's resource changed, or a command's context changed | breaking (a binding file that names the op, e.g. `Shop.Commands.submitOrder`, no longer compiles) |
 
 A declared type reached from both a command and an event/view takes the stricter rule. An enum
 reached by both an input and an output is judged by EITHER rule independently per member change
@@ -1499,12 +1549,12 @@ timestamps, no absolute paths (`file` is the path as given on the command line).
 view (`view X again`) contributes one entry. Without `--json`, a terse listing: one line per
 element with its field count.
 
-`--json` (`apiSurfaceSchemaVersion` `"1.2"`; MCP tool `api_surface` returns the same document
+`--json` (`apiSurfaceSchemaVersion` `"1.3"`; MCP tool `api_surface` returns the same document
 byte-for-byte):
 
 ```json
 {
-  "apiSurfaceSchemaVersion": "1.2",
+  "apiSurfaceSchemaVersion": "1.3",
   "generator": { "name": "@milehimikey/em", "version": "…" },
   "file": "models/checkout/checkout.em",
   "modelKey": "checkout",
@@ -1538,7 +1588,9 @@ byte-for-byte):
           "renamedFrom": null
         }
       ],
-      "invariants": [{ "id": "INV-CHK-1", "rule": "An order is submitted with a positive total" }]
+      "invariants": [{ "id": "INV-CHK-1", "rule": "An order is submitted with a positive total" }],
+      "context": "Orders",
+      "resource": "Orders"
     }
   ],
   "events": [],
@@ -1563,6 +1615,16 @@ byte-for-byte):
   declaration order (`{ name, slug, members }`, `members` raw/unquoted, in declaration order).
   Each element/type/scalar/enum carries its `name` as written and its kebab `slug` (the same
   slugging `em api check`'s element ids use).
+- `context` and `resource` (added in schema `1.3`, GH #612) — on every entry of `commands` and
+  `views`, never on `events`. `context` is the element's own context: for a command, the
+  context of the first event its slice records; for a view, the context of its first source
+  (the first `from` event, or its own slice's first event). `resource` is the resource it
+  belongs to: a view's [`resource <Context>` clause](dsl.md#one-interface-per-resource) as
+  written when it has one, otherwise the same value as `context`. Both are reported whether or
+  not the model header says `api per-resource`; under that clause, `resource` is the context
+  whose interface holds the op. Both are `null` when the element has no context (a command
+  whose slice records no event; a view with no source event and no clause). The text listing
+  is unchanged.
 - `type` — the field's resolved public type: `kind` is `"scalar"` (one of the fixed table's
   entries — `scalar` names the matched entry, `tsType` the TypeSpec core scalar `em api
   generate` emits for it, `base` always `null`), `"declared"` (`scalar`/`base` both `null`,

@@ -6,12 +6,14 @@ A `.em` file is a model title, a set of row declarations, and a list of slices. 
 is one vertical time step on the diagram; the elements inside it land in swimlane rows.
 
 ```
-model "Name" [owner "@org/team"] [namespace "ApiName"]
+model "Name" [owner "@org/team"] [namespace "ApiName"] [api per-resource]
                                  # diagram title; optional owning team(s), as CODEOWNERS handles;
-                                 # optional TypeSpec namespace of the generated contract
+                                 # optional TypeSpec namespace of the generated contract;
+                                 # optional: one contract interface per resource
 
 persona Name                     # a UI swimlane row (one per actor)
-context Name                     # an event swimlane row (one per bounded context)
+context Name                     # an event swimlane row: one consistency boundary
+                                 # (one aggregate, or a parent and its parts)
 
 storyline "Name" [source "url"] [after "Other"] {   # optional chapter grouping slices (see Storylines)
   slice "Name" { ... }
@@ -22,6 +24,7 @@ slice "Name" [source "url"] {    # one column; time runs left -> right; source i
   command Free Text              # state-changing request
   invariant INV-ORD-1 "Rule"     # a rule guarding the command/event just above (MIL-265)
   view Free Text from "Event A", "Event B"    # read model fed by event(s)
+  view Free Text from "Event A" resource Context   # the resource it belongs to, when not its first source's
   event Free Text @Context       # recorded fact; @Context picks its row
   event Free Text @Context public   # marks it part of the public integration surface
   processor Free Text from "View"             # automation reacting to a read model
@@ -68,7 +71,7 @@ same element kind.
 |---|---|---|---|---|
 | `ui` | persona rows | screen / interface | `@Persona` | `note`, `issue`, `divergence`, `{ fields }` |
 | `command` | API | state-changing request (imperative name) | — | `note`, `issue`, `divergence`, `{ fields }` |
-| `view` | API | read model / projection | — | `from`, `again`, `public`, `note`, `issue`, `divergence`, `{ fields }` |
+| `view` | API | read model / projection | — | `from`, `again`, `public`, `resource`, `note`, `issue`, `divergence`, `{ fields }` |
 | `event` | context rows | recorded fact (past-tense name); `A \| B` lists alternatives | `@Context` | `note`, `issue`, `divergence`, `public`, `loops-to`, `{ fields }` |
 | `processor` / `automation` / `saga` / `translation` | automation | system reaction / boundary adapter | — | `from`, `note`, `issue`, `divergence`, `{ fields }` |
 
@@ -1273,6 +1276,81 @@ model's name, its key and the contract file name (`contracts/<model key>.tsp`) s
   (`using Operations;` becomes `using OperationsApi;`), so tell the teams that import it.
 
 `em export` carries it as `model.namespace` (`null` when the header has no clause).
+
+### One interface per resource
+
+By default [`em api generate`](cli.md#em-api-generate) puts every public command in
+`interface Commands` and every public view in `interface Views`. The header clause
+`api per-resource` (GH #612) groups them by resource instead: one interface per resource, holding
+that resource's public commands and views together. A resource is a context.
+
+```
+model "Shop" api per-resource
+model "Shop" owner "@acme/shop" namespace "ShopApi" api per-resource
+
+context Orders
+context Billing
+
+slice "Submit Order" {
+  command Submit Order public { orderId: uuid }
+  event Order Submitted @Orders public { orderId: uuid }
+}
+slice "Open Orders" {
+  view Open Orders public from "Order Submitted" { orderId: uuid }
+}
+slice "Ledger" {
+  view Ledger resource Billing public from "Order Submitted" { orderId: uuid }
+}
+```
+
+```tsp
+interface Events { op onOrderSubmitted(payload: OrderSubmitted): void; }
+interface Orders {
+  op submitOrder(payload: SubmitOrder): void;
+  op getOpenOrders(): OpenOrders;
+}
+interface Billing { op getLedger(): Ledger; }
+```
+
+- **The header clause.** `api` takes one bare word and the only value is `per-resource`; any
+  other value is a parse error. It may come in any order with `owner` and `namespace`, once,
+  after the model name. A quoted name that only contains the word (`model "Public api"`) is not a
+  clause; after an unquoted name, `api` is a clause only when its value starts with `per-`
+  (`model Payments api gateway` keeps its name). With no clause the contract is byte-identical to
+  the one em 1.24 generates.
+- **A command's resource is its context**, and it has no override. A command carries no
+  `@Context` of its own: its context is the context of the first event its slice records.
+- **A view's resource** is the context of its first source: the first event in its `from` list,
+  or, for a view with no `from`, the first event of its own slice. A **`resource <Context>`
+  clause** on the view overrides that. Write one word bare (`resource Billing`) and a name of
+  several words quoted (`resource "Order Management"`). The clause may stand before or after
+  `from "…"`, `public` or a `{ … }` block. The name must be a context of the model, spelled as
+  the model spells it, or `em validate` reports `view-resource-unknown-context`. That check runs
+  on every model, with or without the header clause. A repeated view (`view X again`) is one
+  read model: write the clause on one instance and it holds for all of them.
+- **Interface names** are the context name in PascalCase (`context Order Management` gives
+  `interface OrderManagement`). Interfaces come in the model's context order, and inside one the
+  commands come first, then the views, each in timeline order. A context with no public command
+  or view gets no interface. Op names are as before (`submitOrder`, `get<View>`).
+- **Public events stay in `interface Events`**, in both shapes.
+- **What `em validate` refuses under the clause** (both are errors, so `em api generate` writes
+  nothing): a public command or view with no resource (`api-resource-unresolved`: a command
+  whose slice records no event, or a view with no source event and no `resource` clause), and an
+  interface name that is already taken (`api-resource-name-collision`: the context is named
+  `Events`, two contexts with a public operation have names that PascalCase alike, or the name
+  equals a `model`, `scalar` or `enum` the contract declares, such as a context `Order` beside a
+  public view `Order`). em refuses the collision and never renames: an interface name is what a
+  binding file writes, so it is always the name the model gives.
+- **Adding or removing the clause** makes the committed contract stale until `em api generate`
+  runs again, and moves every command and view op to another interface. A binding file that
+  names an op (`Shop.Commands.submitOrder`) must follow; `em api check --base` lists each move
+  as `breaking`. A lowercase `resource` followed by one last word on a view line is now the
+  clause, so a view whose name ends that way (`view Shared resource pool`) needs another name.
+
+`em export` carries the header clause as `model.api` (`"per-resource"` or `null`) and a view's
+clause as the element's `resource` (as written; `null` without one).
+[`em api surface`](cli.md#em-api-surface) reports the resolved `context` and `resource` of every
+public command and view, on every model.
 
 ## Colors
 

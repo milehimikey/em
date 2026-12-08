@@ -11,6 +11,9 @@
 //    (GH #446 — one op per public event, so a binding file has a declaration to `@@channel`/
 //    `@@publish` against instead of re-stating the payload shape)
 //  - public views    -> `model` + `interface Views { op get<View>(): <View>; }` (the read API)
+//  - with `api per-resource` in the model header (GH #612): the same models, but the command
+//    and view ops go in one `interface <Context>` per resource instead of `Commands`/`Views`;
+//    `interface Events` is unchanged
 //  - declared `type`s reachable from any of those -> `model`
 //
 // Types map through ONE fixed table (`PUBLIC_SCALAR_TYPES`, src/model/model.ts — briefing R7)
@@ -29,8 +32,9 @@
 
 import { NormalizedModel, PUBLIC_SCALAR_TYPE_NAMES, PUBLIC_SCALAR_TYPES, resolvePublicType } from "../model/model.js";
 import { RefsResult } from "../model/refs.js";
+import { EVENTS_INTERFACE, resolveResources, resourceInterfaceName } from "../model/resources.js";
 import { Diagnostic } from "../model/validate.js";
-import { dedupe } from "../util/slug.js";
+import { dedupe, pascalCase } from "../util/slug.js";
 import { buildExportDoc, ElementExport, FieldExport, TypeExport } from "./json.js";
 
 /** The sentence every generated `model` carries (MIL-239 relies on it verbatim). */
@@ -43,14 +47,6 @@ export interface ApiContractResult {
   text: string;
   /** Same diagnostics `buildExport` would raise for this model. */
   diagnostics: Diagnostic[];
-}
-
-/** em element/type names are free text; TypeSpec model/interface names are PascalCase. */
-function pascalCase(name: string): string {
-  const words = name.match(/[A-Za-z0-9]+/g) ?? [];
-  const joined = words.map((w) => w[0].toUpperCase() + w.slice(1)).join("");
-  if (joined.length === 0) return "Unnamed";
-  return /^[0-9]/.test(joined) ? `_${joined}` : joined;
 }
 
 function camelCase(pascal: string): string {
@@ -342,16 +338,23 @@ export function buildApiContract(
   }
   if (eventOps.length > 0) sections.push(["interface Events {", ...indent(eventOps, 1), "}"].join("\n"));
 
+  // GH #612: with `api per-resource` the command and view ops are grouped by resource below
+  // instead of going in `interface Views` / `interface Commands`. Every `model` block is named
+  // and placed exactly as it is without the clause, so only the interfaces differ.
+  const perResource = model.api === "per-resource";
+  const resourceOps: { el: ElementExport; modelName: string }[] = [];
+
   const viewBlocks: string[] = [];
   const viewOps: string[] = [];
   for (const el of surface.views) {
     const name = dedupe(pascalCase(el.name), usedNames, "_");
     viewBlocks.push(renderModel(name, el.fields, `view "${el.name}"`, elementNotes(el), invariantLines(el)));
     viewOps.push(`op get${name}(): ${name};`);
+    resourceOps.push({ el, modelName: name });
   }
   if (viewBlocks.length > 0) {
     sections.push(viewBlocks.join("\n\n"));
-    sections.push(["interface Views {", ...indent(viewOps, 1), "}"].join("\n"));
+    if (!perResource) sections.push(["interface Views {", ...indent(viewOps, 1), "}"].join("\n"));
   }
 
   // GH #445 (#443 ask 2): a command's payload rides the same `renderModel` path as an event's or
@@ -369,9 +372,59 @@ export function buildApiContract(
       renderModel(payloadName, el.fields, `command "${el.name}"`, elementNotes(el), invariantLines(el)),
     );
     commandOps.push(`op ${opName}(payload: ${payloadName}): void;`);
+    resourceOps.push({ el, modelName: payloadName });
   }
   if (commandModelBlocks.length > 0) sections.push(commandModelBlocks.join("\n\n"));
-  if (commandOps.length > 0) sections.push(["interface Commands {", ...indent(commandOps, 1), "}"].join("\n"));
+  if (commandOps.length > 0 && !perResource) {
+    sections.push(["interface Commands {", ...indent(commandOps, 1), "}"].join("\n"));
+  }
+
+  // GH #612: one `interface <Context>` per resource that has a public command or view, in the
+  // model's context order; inside it the resource's commands, then its views, each in timeline
+  // order. A command's op is its camelCase name and a view's is `get<View>`, as in `Commands`/
+  // `Views`, deduped per interface (the two kinds now share one). `em validate` has already
+  // refused a public command or view with no resource (`api-resource-unresolved`) and an
+  // interface name that is taken (`api-resource-name-collision`), and the CLI does not generate
+  // from a model with errors — so the throws below are programming errors, not user-facing.
+  if (perResource) {
+    const idByRef = new Map([...refs.refById].map(([id, ref]) => [ref, id]));
+    const resolved = resolveResources(model);
+    const byResource = new Map<string, { el: ElementExport; modelName: string }[]>();
+    for (const op of resourceOps) {
+      const resource = resolved.get(idByRef.get(op.el.ref) ?? "")?.resource ?? null;
+      if (resource === null || !model.contexts.includes(resource)) {
+        throw new Error(
+          `em api generate: ${op.el.kind} "${op.el.name}" has no resource — em validate's api-resource-unresolved should have refused this model`,
+        );
+      }
+      const bucket = byResource.get(resource);
+      if (bucket) bucket.push(op);
+      else byResource.set(resource, [op]);
+    }
+    const interfaceNames = new Set<string>([EVENTS_INTERFACE]);
+    for (const context of model.contexts) {
+      const ops = byResource.get(context);
+      if (!ops) continue;
+      const interfaceName = resourceInterfaceName(context);
+      if (interfaceNames.has(interfaceName) || usedNames.has(interfaceName)) {
+        throw new Error(
+          `em api generate: interface name "${interfaceName}" (context "${context}") is taken — em validate's api-resource-name-collision should have refused this model`,
+        );
+      }
+      interfaceNames.add(interfaceName);
+      const names = new Set<string>();
+      const lines: string[] = [];
+      for (const op of ops) {
+        if (op.el.kind !== "command") continue;
+        lines.push(`op ${dedupe(camelCase(pascalCase(op.el.name)), names, "_")}(payload: ${op.modelName}): void;`);
+      }
+      for (const op of ops) {
+        if (op.el.kind !== "view") continue;
+        lines.push(`op ${dedupe(`get${op.modelName}`, names, "_")}(): ${op.modelName};`);
+      }
+      sections.push([`interface ${interfaceName} {`, ...indent(lines, 1), "}"].join("\n"));
+    }
+  }
 
   // Scalar declarations go first, in table order (not order of first use) — every field type
   // above is already computed by this point, so `usedScalars` is complete. GH #477: identity

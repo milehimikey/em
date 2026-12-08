@@ -251,7 +251,7 @@ slice "Orders Again" {
   it("lists `edges` after `arrows` on `model`, and exports `[]` for a model with no connections", () => {
     const doc = docOf(STARTER_EM);
     expect(Object.keys(doc.model)).toEqual([
-      "name", "key", "owner", "namespace", "personas", "contexts", "hasAutomation", "version", "types", "scalars", "enums", "slices", "storylines", "storylineEdges", "arrows", "edges",
+      "name", "key", "owner", "namespace", "api", "personas", "contexts", "hasAutomation", "version", "types", "scalars", "enums", "slices", "storylines", "storylineEdges", "arrows", "edges",
     ]);
     expect(docOf(`slice "Lonely" {
   event Nothing Happened
@@ -392,6 +392,22 @@ describe("nullable fields are explicit null, not omitted", () => {
       key: "operations",
       namespace: "Acme.OperationsApi",
     });
+    // GH #612: the header's `api per-resource` clause and a view's `resource` clause, as written.
+    expect(doc.model.api).toBeNull();
+    expect("api" in doc.model).toBe(true);
+    expect(el.resource).toBeNull();
+    expect("resource" in el).toBe(true);
+    const perResource = docOf(
+      `model "Shop" api per-resource\ncontext Orders\ncontext Billing\nslice "S" {\n  command Do Thing\n  event Thing Done @Orders\n}\n` +
+        `slice "T" {\n  view Things resource Billing from "Thing Done"\n}\nslice "U" {\n  view Others from "Thing Done"\n}`,
+    );
+    expect(perResource.model.api).toBe("per-resource");
+    expect(perResource.model.slices.flatMap((s: { elements: { kind: string; resource: string | null }[] }) => s.elements).map((e: { kind: string; resource: string | null }) => [e.kind, e.resource])).toEqual([
+      ["command", null],
+      ["event", null],
+      ["view", "Billing"],
+      ["view", null],
+    ]);
   });
 
   it("emits null for a slice's source when absent", () => {
