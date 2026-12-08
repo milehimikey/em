@@ -73,6 +73,7 @@ affected lines written by hand.
 | command produces no event |
 | command repeated across slices |
 | consecutive same-context state changes |
+| continuation batches several writes |
 | continuation restates sources |
 | continuation slice has its own doc |
 | cross-slice note not ratified by target doc |
@@ -135,6 +136,7 @@ affected lines written by hand.
 | unrecognized slice status |
 | view field no source |
 | view reads event as lookup |
+| write far from its read |
 <!-- GENERATED:usage-categories-warnings:end -->
 
 **Errors**

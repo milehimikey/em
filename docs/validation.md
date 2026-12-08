@@ -125,6 +125,8 @@ command deliberately never touches. See [cli.md#em-ledger-file](cli.md#em-ledger
 | A view reads another context's event only to fill a column, not because that event changes a row it owns (`view-lookup-source`, GH #398) — see [Shape](#shape) | Carry the field on the event that creates this view's own row instead, or accept a genuine cross-context row change on the shape exit gate |
 | A storyline reads another storyline's events (a `from`, `arrow` or `loops-to` crossing the boundary) without an `after` chain reaching it (`storyline-reads-without-after`, GH #420) — see [Shape](#shape) | Add `after "<that storyline>"` to the reading storyline, or accept the parallel stories on the shape exit gate |
 | A `view … again` instance restates an event an earlier instance already read, with that event not recorded again between them (`again-restates-sources`, GH #424) — see [Shape](#shape) | Name only the events that changed the view since the previous instance; field sources are the union across instances |
+| A State Change slice whose nearest reader, in its own storyline, sits more than 2 slices to its right (`write-far-from-read`, GH #590) — see [Shape](#shape) | Place the view the event lands in straight after the write (`view X again from "Event"`) |
+| A `view … again` instance reads events from 3 or more separate writes (`again-batches-writes`, GH #590) — see [Shape](#shape) | One `again` instance per write for the primary view; keep a batch continuation for secondary views only |
 | An element carries an open `issue "text"` | Resolve the question, then remove the clause |
 | A `view` field with no matching field on any source event, and not marked `derived` — or, for a collection field `T[] derived from "E1", …`, an element-type field of `T` that no named event carries and that is not itself marked `derived` on the `type`, as a top-level field or as a field of the declared element type of an array field on the event (one level, e.g. `optionValues: VariantOptionValue[]`); or a view field (plain, or a collection element) whose `derived from values[].attributeValueId` path source (GH #383) does not resolve on a source event (each segment's `[]` marker must match the event field's arrayness) or resolves only with a leaf type that does not match the field's | Add the field to the event, drop it from the view, mark it `derived` if it's genuinely computed, or give it a `derived from <path>` source if the event renamed/flattened it |
 | An `event` field not provided by any command in its slice | Add the field to the command, or drop it from the event |
@@ -319,6 +321,44 @@ previous instance, then the restated events. Restating is never needed for compl
 field sources are the union of `from` across all its instances (GH #235), and the generated
 "built from" list says so. Carries the `shape` family.
 
+`write-far-from-read` (GH #590) is an advisory lint for a write the picture never shows landing:
+every event can have a reader (so `both-ends-of-a-flow/event-unread` is quiet) while the reader
+sits at the far end of a run of commands. For each State Change slice (a command that records at
+least one event) it finds the nearest view instance **in the same storyline** that reads one of
+the slice's events, counting slices of that storyline only: a reader in the write's own slice is
+distance 0, one in the storyline's next slice is distance 1. It fires when the nearest reader is
+more than 2 slices to the right (`WRITE_READ_MAX_DISTANCE`, a constant), once per write; the
+message names the command, the event, the reading view and its slice, and the distance. "Reads"
+is what `event-unread` means by it: the instance's own `from` (which includes its `updates from`
+names), a view with no `from` in the event's own slice, or an explicit `arrow "Event" -> "View"`.
+A write that records several events (alternatives, `event A | B @Ctx`, included) is fine when
+any one of them has a reader within distance. Skipped, per event: a `public` event (its reader
+is outside the model) and an event consumed by a resolved `loops-to`; an event read only in
+another storyline, or by nothing, counts no reader, so a write whose only readers are in another
+storyline is quiet in this version (an unread event is `event-unread`'s). Each recording of a
+shared event (GH #279) is judged by the nearest reader at or after that recording. A model with
+no `storyline` block is measured as one storyline, the whole timeline; in a model that has
+storylines, a slice outside all of them is left to `slice-outside-storyline`. A write inside a
+run that `timeline-entity-clustered` reports is not reported again: that finding names the same
+slices and asks for the same fix, and the first write of such a run is always more than 2 slices
+from the trailing view. `refs` are the
+write's command then its events, all under the write's slice key, and nothing from the reading
+slice, so an accepted finding is listed by the write alone. Fix: place the view the event lands
+in straight after the write, a continuation slice `view X again from "Event"`. Carries the
+`shape` family.
+
+`again-batches-writes` (GH #590) is its companion, the usual cause: one `view X again`
+instance that reads events from 3 or more separate writes (`AGAIN_BATCH_MIN_WRITES`, a
+constant), where a write is a State Change slice (a reaction's events do not count). An event
+is traced to the State Change slices that recorded it before the instance and since the
+previous instance of the same view that read that event, so a shared event (GH #279) recorded
+by three commands in between counts three writes, and a recording an earlier instance already
+took is not counted again. Two events of one write are one write. It fires once per instance,
+in any storyline, and never on a view's first declaration; the message lists the writes; `refs`
+are the `again` instance alone. Fix: place the primary view straight after each write (one
+`again` instance per write, naming only that write's event) and keep a batch continuation only
+for secondary views. Carries the `shape` family.
+
 Reorder by the story ("create a class, then its attributes, then a product that uses them") and
 the run breaks up; the lint goes quiet without any suppression. It is a warning like every other
 here — it never blocks a render — and it carries the `shape` family, which `em validate --shape` selects. See [storyline.md](storyline.md) for the ordering method.
@@ -346,7 +386,8 @@ The skill refuses to move to the slice phase otherwise. `em engagement plan` lis
 not accepted on the engagement's slices in its pre-flight.
 A rule joins the family by registering `family: "shape"`; today that includes `timeline-entity-clustered`,
 `slice-outside-storyline`, `automation-split-by-outcome`, `retry-slice-of`, `view-lookup-source`,
-`storyline-reads-without-after` and `again-restates-sources`.
+`storyline-reads-without-after`, `again-restates-sources`, `write-far-from-read` and
+`again-batches-writes`.
 
 ### Accepted findings
 

@@ -976,20 +976,22 @@ describe("plan pre-flight (GH #239)", () => {
       ["repeated-invariant", "INV-ORD-1", ["place-order", "cancel-order"]],
       ["event-without-tag", "Order Placed", ["place-order"]],
       ["shared-trigger", "Checkout Screen", ["place-order", "cancel-order"]],
+      // GH #590: Place Order's event is first read 3 slices on, by the one trailing view.
+      ["shape", "write-far-from-read", ["place-order"]],
     ]);
     expect(p.preflight[0].message).toContain("appears in 2 of the engagement's slices (place-order, cancel-order) — declared in the model or cited in the slice docs; decide once");
     expect(p.preflight[1].message).toContain('event "Order Placed" (place-order) carries no tag');
     expect(p.preflight[2].message).toContain('ui "Checkout Screen" triggers commands in 2 slices');
     expect(p.slices.every((s) => s.planHeld === null)).toBe(true);
     const text = formatEngagementPlanText(p);
-    expect(text).toContain("pre-flight: 3 model-wide gap(s) the engagement's slices share — answer once, before dispatch");
+    expect(text).toContain("pre-flight: 4 model-wide gap(s) the engagement's slices share — answer once, before dispatch");
     expect(text).toContain("  shared-trigger: ui \"Checkout Screen\"");
   });
 
   it("only counts what the engagement covers: an engagement of one slice sees the untagged event and nothing shared; a clean engagement has an empty list", () => {
     const file = write();
     create(file, "one", { kind: "slices", keys: ["place-order"] });
-    expect(plan(file, "one").preflight.map((f) => f.kind)).toEqual(["event-without-tag"]);
+    expect(plan(file, "one").preflight.map((f) => f.kind)).toEqual(["event-without-tag", "shape"]); // shape: write-far-from-read on place-order (GH #590)
     create(file, "clean", { kind: "slices", keys: ["ship-order", "order-list"] });
     expect(plan(file, "clean").preflight).toEqual([]);
     expect(formatEngagementPlanText(plan(file, "clean"))).not.toContain("pre-flight");
@@ -1042,8 +1044,8 @@ describe("plan pre-flight (GH #239)", () => {
     create(file, "cli", { kind: "slices", keys: ["place-order", "cancel-order"] });
     const p = JSON.parse(em(["engagement", "plan", "orders.em", "cli", "--json"], dir).stdout);
     expect(p.engagementPlanSchemaVersion).toBe("1.7");
-    expect(p.preflight.map((f: { kind: string }) => f.kind)).toEqual(["repeated-invariant", "event-without-tag", "shared-trigger"]);
-    expect(em(["engagement", "plan", "orders.em", "cli"], dir).stdout).toContain("pre-flight: 3 model-wide gap(s)");
+    expect(p.preflight.map((f: { kind: string }) => f.kind)).toEqual(["repeated-invariant", "event-without-tag", "shared-trigger", "shape"]); // shape: write-far-from-read (GH #590)
+    expect(em(["engagement", "plan", "orders.em", "cli"], dir).stdout).toContain("pre-flight: 4 model-wide gap(s)");
   }, 60_000);
 });
 

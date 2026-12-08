@@ -176,7 +176,9 @@ storyline "Retire a product" after "Bring a product to market" {
 ```
 
 The mechanical halves of rule 1 are the `timeline-entity-clustered` lint and, once any storyline exists,
-`slice-outside-storyline` ([validation.md](validation.md#shape)).
+`slice-outside-storyline` ([validation.md](validation.md#shape)). Where
+`timeline-entity-clustered` is exempt (a model with one context) the same shape still trips
+`write-far-from-read` (rule 7): each `Create …` is first read 3 slices later.
 
 ### 4. Commands name intent, not endpoints
 
@@ -214,6 +216,16 @@ ruling)**
 Use `view X again` right after the event that updates it (span-1), so the reader sees the information
 arrive instead of one view at the end. See [dsl.md](dsl.md) and the repeat-read-models rules in
 `methodology.md`. Instances of one view are never connected by an arrow.
+
+**Place the primary view straight after each write.** The view a write's event lands in (the
+screen the user sees next) goes in the next slice, never at the end of a run of commands. A
+**batch continuation**, one `view X again from "A", "B", "C"` after several writes, is only for a
+secondary view: one the story does not stop to look at after each step. A storyline of sixteen
+commands followed by three `again` slices validates (every event has a reader) and shows nothing
+write by write. The mechanical halves are two lints ([validation.md](validation.md#shape)):
+`write-far-from-read` fires on a State Change slice whose nearest reader, in its own storyline,
+is more than 2 slices to its right, and reports the distance; `again-batches-writes` fires on an
+`again` instance that reads events from 3 or more separate writes.
 
 ### 8. Outcomes are events of one slice
 
@@ -263,7 +275,8 @@ step.
 5. **Place children.** Move child-entity events onto the parent's context when the child's invariants check
    the parent; repeat shared events bare (rule 6).
 6. **Repeat views span-1.** Put a `view X again` after every command that changes `X` and drop the one
-   trailing view (rule 7).
+   trailing view (rule 7). Split a batch continuation of a primary view into one instance per write;
+   `write-far-from-read` and `again-batches-writes` list what is left.
 7. **Fold outcomes.** Collapse success/failure slice pairs into one slice with alternative events;
    keep a failure as a chapter only when it is core (rule 8).
 8. **Tooling, last.** Run `em validate` (and `em validate --shape`, the 1.18.0 design exit gate), then

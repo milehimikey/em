@@ -988,6 +988,7 @@ not the prose above has caught up yet. `--slice-ready <key>`-only codes are excl
 <!-- GENERATED:validate-rules:start -- run `npm run docs:generate` to refresh, do not hand-edit -->
 | Code | Severity | Title | Fix |
 |---|---|---|---|
+| `again-batches-writes` | warning | Continuation batches several writes | Place the primary view straight after each write (one `again` instance per write, naming only that write's event); keep a batch continuation for secondary views only (docs/storyline.md). |
 | `again-restates-sources` | warning | Continuation restates sources an earlier instance already read | Name only the events that changed the view since the previous instance on the `again` line; the view's field sources are the union across instances, so nothing is lost (docs/dsl.md#view--again). |
 | `alternative-events-no-command` | error | Alternative events without a command | Add the command whose decision records one of the alternatives, in the same slice. |
 | `arrow-backward` | error | Backward arrow | Restructure so the target comes later. |
@@ -1107,6 +1108,7 @@ not the prose above has caught up yet. `--slice-ready <key>`-only codes are excl
 | `view-from-unresolved` | error | Unknown event source | Fix the `from` reference to name an existing event. |
 | `view-lookup-source` | warning | View reads an event only as a lookup | Carry the field on the event that creates this view's own row instead; if this is a genuine cross-context row change, accept it on the shape exit gate (docs/validation.md#the-shape-exit-gate) rather than fixing it (docs/patterns.md#state-view). |
 | `view-no-source` | warning | Read model without source | Add `from "Event"`, or place the view in a slice with an event. |
+| `write-far-from-read` | warning | Write with no read slice near its right | Place the view the write's event lands in straight after the write (a continuation slice, `view X again from "<Event>"`); keep a batch continuation for secondary views only (docs/storyline.md). |
 <!-- GENERATED:validate-rules:end -->
 
 **Design rules that keep models valid:**

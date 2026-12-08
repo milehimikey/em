@@ -706,7 +706,9 @@ Not merged yet. The pull request for GH #591 replaces this line.
 
 ### GH #590: shape lint: a write with no read slice to its right
 
-Not merged yet. The pull request for GH #590 replaces this line.
+Two new advisory shape lints ([validation.md](validation.md#shape)). `write-far-from-read` fires on a State Change slice whose nearest reader, in its own storyline, sits more than 2 slices to its right, and reports the distance and the reading slice. `again-batches-writes` fires on a `view … again` instance that reads events from 3 or more separate writes. Both are warnings in the `shape` family: they appear in `em validate`, `em validate --shape`, the Shape section of `em upgrade` and the `em engagement plan` pre-flight, and never gate or change an exit code. `public` events, events consumed by `loops-to`, writes read only from another storyline, and writes inside a run `timeline-entity-clustered` already reports are skipped. **An existing estate may see new warning lines.**
+
+**Human:** for each finding, place the view the event lands in straight after the write (`view X again from "Event"`) and keep a batch continuation only for a secondary view, or accept it with a `shape-accepted: <rule> <refs> — <reason>` bullet. `em upgrade` lists the findings in its Shape section; it does not rewrite the model.
 
 ### GH #589: `updates from` links are drawn
 

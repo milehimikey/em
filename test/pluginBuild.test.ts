@@ -215,7 +215,10 @@ describe("plugin build parity (MIL-230, R18)", () => {
     expect(blocks.length).toBeGreaterThanOrEqual(5);
     for (const { rel, src } of blocks) {
       const model = normalize(parse(src));
-      const diags = validate(model, layout(model), computeRefs(model)).filter((d) => !d.message.includes('"..."'));
+      const diags = validate(model, layout(model), computeRefs(model))
+        .filter((d) => !d.message.includes('"..."'))
+        // GH #590: the deliberately CRUD-shaped example trips write-far-from-read (see skillExamples.test.ts).
+        .filter((d) => !(d.code === "write-far-from-read" && model.name.endsWith("(CRUD shape)")));
       expect(diags.map((d) => `${rel} ${d.severity}: ${d.message}`)).toEqual([]);
     }
   });
