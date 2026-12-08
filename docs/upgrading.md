@@ -674,6 +674,52 @@ The 1.19.1 step: `ci-block` (regenerates the `glossary` job with `--waive-file`)
 
 Update the `@milehimikey/em` dependency (and the plugin pin to `em-1-20-0` / `v1.20.0` on plugin repos, and the mise pin), all together. `em upgrade <model>.em` has no 1.20.0 step and only bumps the `Em version:` line. Re-run `em validate`: `doc-names-unfed-event` warnings backed by a `loops-to` disappear, and the new advisory `view-lookup-source` may surface lookup-shaped view sources — apply the generation rule or waive per [validation.md](validation.md#shape). Everything else is opt-in: the path source form, `--doc-json`, `conform --preview`, inline ratification, `refs --check-order` and the viewer's storyline filter.
 
+## 1.25.0
+
+Slate: GH #617. Every schema change below is additive. Each entry says what changed for a model
+repo and whether `em upgrade` handles it. The entries are separate sections, not one table, so
+that pull requests which each fill in one entry merge without conflicts.
+
+### GH #611: the TypeSpec namespace is set in the model header
+
+Not merged yet. The pull request for GH #611 replaces this line.
+
+### GH #612: one interface per resource, opt-in
+
+Not merged yet. The pull request for GH #612 replaces this line.
+
+### GH #595: `em validate` reads accepted findings
+
+Not merged yet. The pull request for GH #595 replaces this line.
+
+### GH #591: `view-no-source` blocks `--slice-ready`
+
+Not merged yet. The pull request for GH #591 replaces this line.
+
+### GH #590: shape lint: a write with no read slice to its right
+
+Not merged yet. The pull request for GH #590 replaces this line.
+
+### GH #589: `updates from` links are drawn
+
+Not merged yet. The pull request for GH #589 replaces this line.
+
+### GH #596: one command that records two events in one lane
+
+Not merged yet. The pull request for GH #596 replaces this line.
+
+### GH #615: `em ci init --for-repo` for a code repository
+
+Not merged yet. The pull request for GH #615 replaces this line.
+
+### GH #616: the conformance workflow checks out every code repository
+
+Not merged yet. The pull request for GH #616 replaces this line.
+
+### GH #614: warning: a reaction placed apart from the command it issues
+
+Not merged yet. The pull request for GH #614 replaces this line.
+
 ## 1.24.0
 
 Theme: **multi-repository support.** A model's code can live in other repositories than the
