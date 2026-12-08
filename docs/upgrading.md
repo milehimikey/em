@@ -716,7 +716,9 @@ Not merged yet. The pull request for GH #615 replaces this line.
 
 ### GH #616: the conformance workflow checks out every code repository
 
-Not merged yet. The pull request for GH #616 replaces this line.
+The generated conformance workflow checks out the model's code repositories ([ci.md](ci.md#when-the-models-code-is-in-other-repositories)). When `system.yaml` declares `repos:` and the model has a `code-map.yaml`, the `conform` job of `.github/workflows/em-conform.yml` gains one `actions/checkout` step per repository the code map resolves to (not `self`, not a repository marked `deferred: true`), into `.em/repos/<repo id>`, and a step that writes `.em/repos.local.yaml` so every `em` command of the conform phase finds them. Each checkout reads with `${{ secrets.EM_REPOS_TOKEN || github.token }}`. A `remote` that is not on github.com gets a commented placeholder in the job and a warning from `em ci init`, never a guessed repository. The steps are inside the managed block, so `em ci init --check` reports `stale` when `repos:` or the code map changes the set. `em ci init` now compiles such a model and refuses when it has errors.
+
+`ci-block` regenerates the block, and `em ci init` does the same; checkouts you added by hand inside the markers are replaced by the generated ones. **If any code repository is private,** create a fine-grained personal access token with **Contents: Read-only** on the code repositories and save it as the Actions secret `EM_REPOS_TOKEN` in the model's repository; public repositories need nothing. An organisation can swap in a GitHub App token by hand ([ci.md](ci.md#the-token-that-reads-the-code-repositories)). **For a repository that is not on GitHub,** replace the placeholder with your own clone step. Both hand edits need the `GENERATED:em-conform` marker lines removed, or the next `em upgrade` restores the generated steps. No action for a project with no `repos:` or a model with no code map: its workflow is byte-identical.
 
 ### GH #614: warning: a reaction placed apart from the command it issues
 

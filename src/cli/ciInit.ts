@@ -29,6 +29,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findRosterAbove } from "../roster/roster.js";
 import { parseManifest } from "../system/manifest.js";
 import { pluginInstallCommands } from "./pluginPin.js";
+import { CI_REPOS_DIR, RepoCheckout, repoCheckoutSteps } from "./ciCheckouts.js";
+import { REPOS_LOCAL_FILE } from "../system/repoResolver.js";
 import { applyMarker, markerPair, markerRegex } from "../util/markers.js";
 
 export const CI_WORKFLOW_MARKER = "em-ci";
@@ -639,7 +641,35 @@ export function buildCiWorkflowFileMulti(arg: string, models: CiModel[], testsDi
  *  written between the marker pair, both for a fresh file and to patch an existing marked one
  *  in place. Like ciManagedBody, the conform job pins em's version at generation time (MIL-188).
  *  See ciManagedBody's comment for the `.em-version` migration path (em 1.24.0+). */
-export function conformManagedBody(model: string, emVersion: string, usePlugin = false): string {
+/** GH #616: the steps between the model repository's own checkout and `setup-node` when the
+ *  model's code is in other repositories — one checkout per repository into
+ *  `.em/repos/<id>`, then the per-machine mapping file em reads on every command
+ *  (system/repoResolver.ts). `""` for no repositories, so such a block is byte-identical to the
+ *  one generated before this existed.
+ *
+ *  Why a mapping file and not `--repo <id>=<path>`: no line of this workflow runs em. The conform
+ *  phase does, inside `claude -p`, command by command of its own choosing; the file reaches every
+ *  one of them, where a flag would have to be repeated by the agent each time. Why inside the
+ *  model's work tree: `actions/checkout` only writes under the workspace, and moving the model's
+ *  repository off the workspace root would change every other step. */
+function conformRepoSteps(repos: readonly RepoCheckout[]): string {
+  if (repos.length === 0) return "";
+  const mapping = ["repos:", ...repos.map((r) => `  ${r.id}: ${r.path}`)];
+  return `${repoCheckoutSteps(repos, { fetchDepth: 0 })}
+      - name: Map each repo id to its checkout
+        # em reads ${REPOS_LOCAL_FILE} on every command the conform phase runs: the same as
+        # passing --repo <id>=<path> to each one. The checkouts and this file are kept out of the
+        # model repository's own git status.
+        run: |
+          mkdir -p .em .git/info
+          printf '%s\\n' \\
+${mapping.map((l) => `            '${l}' \\`).join("\n")}
+            > ${REPOS_LOCAL_FILE}
+          printf '%s\\n' '${CI_REPOS_DIR}/' '${REPOS_LOCAL_FILE}' >> .git/info/exclude
+`;
+}
+
+export function conformManagedBody(model: string, emVersion: string, usePlugin = false, repos: readonly RepoCheckout[] = []): string {
   const modelDir = dirname(model) === "." ? "." : dirname(model);
   // MIL-231: a repo that declares the em plugin installs it (pinned to this em's version) and runs
   // /em:conform; any other repo keeps the vendored bundle install and /event-modeling conform.
@@ -649,7 +679,7 @@ export function conformManagedBody(model: string, emVersion: string, usePlugin =
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+${conformRepoSteps(repos)}      - uses: actions/setup-node@v4
         with:
           node-version: 20
 
@@ -704,26 +734,27 @@ jobs:
 `;
 }
 
-export function buildConformWorkflowFile(model: string, emVersion: string, usePlugin = false): string {
+export function buildConformWorkflowFile(model: string, emVersion: string, usePlugin = false, repos: readonly RepoCheckout[] = []): string {
   const { start, end } = markerPair(CONFORM_WORKFLOW_MARKER, "hash");
-  return `${conformWorkflowHeader(model, emVersion)}${start}\n${conformManagedBody(model, emVersion, usePlugin)}\n${end}\n`;
+  return `${conformWorkflowHeader(model, emVersion)}${start}\n${conformManagedBody(model, emVersion, usePlugin, repos)}\n${end}\n`;
 }
 
 /** Conformance for a whole system: the same single `conform` job fanned out over a matrix of
  *  model directories (`MODEL_DIR: ${{ matrix.model }}`). Directories, not models: two models in
  *  one directory share a conformance folder, so the matrix lists each directory once. */
-export function conformManagedBodyMulti(models: CiModel[], emVersion: string, usePlugin = false): string {
+export function conformManagedBodyMulti(models: CiModel[], emVersion: string, usePlugin = false, repos: readonly RepoCheckout[] = []): string {
   const dirs = [...new Set(models.map((m) => ciModelDir(m.path)))].sort(compareKeys);
-  const single = conformManagedBody("x/x.em", emVersion, usePlugin);
+  // GH #616: `repos` is the union over the models, so every matrix entry checks out the same set.
+  const single = conformManagedBody("x/x.em", emVersion, usePlugin, repos);
   const strategy = `    strategy:\n      fail-fast: false\n      matrix:\n        model:\n${dirs.map((d) => `          - ${JSON.stringify(d)}`).join("\n")}\n`;
   return single
     .replace("    runs-on: ubuntu-latest\n", `    runs-on: ubuntu-latest\n${strategy}`)
     .replace(/MODEL_DIR: x$/, "MODEL_DIR: ${{ matrix.model }}");
 }
 
-export function buildConformWorkflowFileMulti(arg: string, models: CiModel[], emVersion: string, usePlugin = false): string {
+export function buildConformWorkflowFileMulti(arg: string, models: CiModel[], emVersion: string, usePlugin = false, repos: readonly RepoCheckout[] = []): string {
   const { start, end } = markerPair(CONFORM_WORKFLOW_MARKER, "hash");
-  return `${conformWorkflowHeader(arg, emVersion)}${start}\n${conformManagedBodyMulti(models, emVersion, usePlugin)}\n${end}\n`;
+  return `${conformWorkflowHeader(arg, emVersion)}${start}\n${conformManagedBodyMulti(models, emVersion, usePlugin, repos)}\n${end}\n`;
 }
 
 // ---- Install/check plumbing, one file at a time ----
