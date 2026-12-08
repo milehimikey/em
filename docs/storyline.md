@@ -41,6 +41,13 @@ lifecycle block per entity. A `storyline "Name" { ... }` block names the slices 
 ([dsl.md](dsl.md#storylines)); name the main storyline and every secondary one even when the model uses no
 `storyline` blocks yet. Reference-only PRD groups (#327) sit outside storylines.
 
+A storyline rendered alone (`em render --storyline "Name"`, a frame of `--map`, `em watch --serve`) draws
+its own slices and nothing from outside it. A view fed by an event of another storyline is not unfed: it
+carries a stub (a short arrow rising into its bottom edge from an open ring, with a number), and the
+legend's "Fed from outside this storyline" section names the events and the storyline each is in
+([cli.md](cli.md#em-render-file)). Read a stub as "this story depends on that one": it should come
+`after` it, or the two are parallel on purpose.
+
 ### 2. The story already exists: build from walkthroughs first
 
 A spec's walkthroughs, use cases and user journeys are where the story is. Build the timeline from those.

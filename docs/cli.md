@@ -281,12 +281,12 @@ renders.
 | `-o, --out <path>` | Output path; the extension picks the format |
 | `-T, --format <fmt>` | Output format (`svg`, `png`, `pdf`, …); takes precedence over the `-o` extension |
 | `--slice <name>` | Render only this slice, redrawn in its own canonical pattern shape (default out: `slices/<kebab-slug>.svg`) |
-| `--storyline <name>` | Render only this storyline (GH #277): its own slices in order, nothing from outside it (default out: `storylines/<kebab-slug>.svg`) |
+| `--storyline <name>` | Render only this storyline (GH #277): its own slices in order, nothing from outside it; a view fed from outside it carries a stub the legend explains (GH #625) (default out: `storylines/<kebab-slug>.svg`) |
 | `--map` | Render the storylines as a static site: the storyline canvas `storylines/map.html` (each storyline's real diagram in a draggable frame, the flow between storylines drawn between frames; `-o` picks the html path) and, beside it, each storyline's `<kebab-slug>.svg` and `<kebab-slug>.html` — the page a frame opens, where clicking a slice shows its slice doc. No server needed |
 | `--full-model` | With `--map`: also write the full model's page (`_full-model.html`) and list it in each page's picker |
 | `--emit-dot` | Print the generated Graphviz DOT instead of rendering (or write it with `-o`) |
 | `--keep-empty-lanes` | Keep the API lane even when no slice uses it |
-| `--hide-updates-from` | Leave [`updates from`](dsl.md#updates-from) links out of the picture (they are drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew, byte for byte |
+| `--hide-updates-from` | Leave [`updates from`](dsl.md#updates-from) links out of the picture (they are drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. In a storyline render it also leaves out the stub and legend section of a view fed from outside the storyline (GH #625). Gives the picture em 1.21.0 to 1.24.0 drew, byte for byte |
 
 ```bash
 em render model.em                 # -> model.svg
@@ -303,10 +303,29 @@ renders exactly as before. `--storyline <name>` is not `--slice`: it keeps the n
 but only a subset of them — the storyline's own slices, in order, and **nothing from outside it**: an
 element the storyline reads from another storyline (an event feeding its to-do list, the end state of the
 storyline it comes `after`) has no box in this picture, so that arrow is not drawn here. The flow between
-stories is the storyline map's job, not the storyline's. The name is matched case-insensitively (an unknown
+stories is the storyline map's job, not the storyline's.
+
+**A view fed from outside the storyline (GH #625).** A view whose `from` or `updates from` names an
+event recorded outside the storyline would show no arrow in for it and read as unfed. Such a view
+carries a stub: a short arrow in the event link colour that rises into the view's bottom edge from
+a small open ring, with a number beside the ring. The legend's "Fed from outside this storyline"
+section names the events per number, one row per storyline they are recorded in (`1. Overdue Loans
+To Notify — Tool Checked Out, Tool Returned (storyline "Lend a tool")`); an event recorded in no
+storyline is named without one. The section sits directly above "Kept current by", which goes on
+listing every `updates from` source of the view, inside the storyline or not. A source counts as
+outside when the full render's arrow into the view starts in a slice the storyline does not hold; an
+event the storyline records itself gets its arrow and no stub. No box and no column is added, so
+every box and arrow of the storyline is where it was, and a storyline with no such view renders the
+same bytes as before. The stub is drawn wherever a storyline is rendered alone: `--storyline` (SVG,
+PNG, PDF), each storyline page and frame of `--map`, and `em watch --serve` (the `--storyline`
+subset, the picker's subsets and the canvas frames). The full render and `--slice` never carry it.
+Only views are marked: a reaction that reads a view of another storyline is not. With
+`--hide-updates-from` there is no stub and no legend section.
+
+The name is matched case-insensitively (an unknown
 name lists every storyline); `--storyline` can't be combined with `--slice` or `--emit-dot`. `em watch
 --serve` takes the same `--storyline` filter — see [`em watch`](#em-watch-file) below — and draws the same
-stub-free subset.
+subset.
 
 **The storyline canvas (`--map`).** `em render model.em --map` renders every storyline alone (as
 `--storyline` would, to `storylines/<kebab-slug>.svg`) and writes `storylines/map.html`: one
@@ -330,9 +349,11 @@ source column per `updates from` event, as it does per `from` event), `--storyli
 `em watch` (with or without `--serve`) and `em catalog`. A link is drawn only when both ends have a
 box in the picture: in a `--storyline` render, or a `--map` frame, an `updates from` source that
 lives in another storyline has no box, so that link is not drawn there (the same rule as a `from`
-source outside the storyline) and the legend still names it.
-`--hide-updates-from` on any of those commands leaves the links and their source columns out and
-drops the legend's dashed sample: the output is the picture em 1.21.0 to 1.24.0 drew, byte for byte.
+source outside the storyline) and the legend still names it. The view carries the outside-source
+stub described above (GH #625), whose legend section says which storyline the event is in.
+`--hide-updates-from` on any of those commands leaves the links and their source columns out,
+drops the legend's dashed sample and, in a storyline render, the outside-source stubs with their
+legend section: the output is the picture em 1.21.0 to 1.24.0 drew, byte for byte.
 
 **The canvas is the root of a static site.** Beside `map.html`, `--map` writes one
 `<kebab-slug>.html` per storyline: the same viewer `em watch --serve` serves, with that
@@ -402,7 +423,7 @@ stop.
 | `-o, --out <path>` | Output path; the extension picks the format |
 | `-T, --format <fmt>` | Output format; takes precedence over the `-o` extension |
 | `--keep-empty-lanes` | Keep the API lane even when no slice uses it |
-| `--hide-updates-from` | Leave [`updates from`](dsl.md#updates-from) links out of the picture (they are drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew, byte for byte |
+| `--hide-updates-from` | Leave [`updates from`](dsl.md#updates-from) links out of the picture (they are drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. In a storyline render it also leaves out the stub and legend section of a view fed from outside the storyline (GH #625). Gives the picture em 1.21.0 to 1.24.0 drew, byte for byte |
 | `--serve` | Serve a live browser viewer with instant push-reload |
 | `--port <n>` | Port for `--serve` (default 5173; falls forward if taken) |
 | `--storyline <name>` | (GH #309, deferred from #277) Open the live view inside one storyline's subset — requires `--serve` |
@@ -431,7 +452,8 @@ diagram in a draggable frame, the flow between storylines drawn between frames),
 frame positions and the camera carry over (they live in the browser). A save that fails to
 render shows the error in the canvas's bar and leaves the frames on screen. Each frame's
 **open ›** drills into that storyline: the viewer on the storyline's own subset (its slices in
-order, nothing from outside it, as `em render --storyline` draws), where **Review mode** walks
+order, nothing from outside it, and a stub on each view fed from outside it, as `em render
+--storyline` draws), where **Review mode** walks
 exactly that storyline's slices and a **‹ Storylines** breadcrumb in the header returns to the
 canvas. The full timeline is never the landing page of a storyline model; it stays one picker
 entry (or `?svg=<model>.svg`) away. The canvas is served from memory, not written beside the

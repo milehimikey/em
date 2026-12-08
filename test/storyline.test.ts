@@ -20,6 +20,7 @@ import { querySlices } from "../src/query/verbs.js";
 import { buildSliceIndexTable } from "../src/cli/sliceIndex.js";
 import { composeSvg, layoutDot } from "../src/render/render.js";
 import { buildStorylineDiagram, resolveStorylineArg } from "../src/render/storylineDiagram.js";
+import { buildSliceDiagram } from "../src/render/sliceDiagram.js";
 import { spawnSync } from "node:child_process";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -641,6 +642,134 @@ storyline "Main" {
     const retire = buildStorylineDiagram(model, model.storylines!.find((s) => s.name === "Retire a product")!);
     expect(retire.model.slices.map((s) => s.name)).toEqual(["Archive Product", "List Active Products"]);
   });
+
+  // GH #625: a view fed from outside the storyline is marked, and the legend names its sources.
+  describe("--storyline marks a view fed from outside the storyline (GH #625)", () => {
+    const SHED = "test/fixtures/gh589/shed.em";
+    const shed = () => compile(readFileSync(SHED, "utf8"));
+    const chase = (model: ReturnType<typeof shed>["model"]) =>
+      buildStorylineDiagram(model, model.storylines!.find((s) => s.name === "Chase an overdue loan")!);
+    /** Every Graphviz node group (boxes, slice headers, lane labels, the band) keyed by its id. */
+    const nodes = (svg: string) => svg.match(/<g id="node\d+" class="node"[\s\S]*?<\/g>/g) ?? [];
+    const edges = (svg: string) => (/<g class="em-edges">([\s\S]*?)<\/g>/.exec(svg)![1].match(/<path\b[^>]*\/>/g) ?? []);
+    const legendText = (svg: string) =>
+      (/<g class="em-note-legend">([\s\S]*?)<\/g>/.exec(svg)?.[1] ?? "")
+        .replace(/<\/text>/g, "\n")
+        .replace(/<[^>]+>/g, "")
+        .trim()
+        .split("\n");
+
+    it("lists each view's outside sources with the storyline each is in, in `from` order", () => {
+      const sub = chase(shed().model);
+      const byView = [...sub.model.outsideSources!].map(([id, sources]) => [sub.model.byId.get(id)!.name, sources]);
+      expect(byView).toEqual([
+        [
+          "Overdue Loans To Notify",
+          [
+            { name: "Tool Checked Out", storyline: "Lend a tool" },
+            { name: "Loan Extended", storyline: "Lend a tool" },
+            { name: "Tool Returned", storyline: "Lend a tool" },
+            { name: "Loan Written Off", storyline: "Write off a loan" },
+          ],
+        ],
+        ["Notices Sent", [{ name: "Loan Extended", storyline: "Lend a tool" }]],
+      ]);
+    });
+
+    it("draws one numbered stub per marked view and a legend section above \"Kept current by\"", async () => {
+      const sub = chase(shed().model);
+      const svg = composeSvg(await layoutDot(sub.dot), sub.model, sub.grid, ".", ".");
+      const group = /<g class="em-outside-sources">([\s\S]*?)<\/g><\/g>/.exec(svg)![1];
+      expect(group.match(/<title>[^<]*<\/title>/g)).toEqual([
+        "<title>1. \"Overdue Loans To Notify\" is fed from outside this storyline: Tool Checked Out (storyline \"Lend a tool\"), " +
+          "Loan Extended (storyline \"Lend a tool\"), Tool Returned (storyline \"Lend a tool\"), " +
+          "Loan Written Off (storyline \"Write off a loan\")</title>",
+        "<title>2. \"Notices Sent\" is fed from outside this storyline: Loan Extended (storyline \"Lend a tool\")</title>",
+      ]);
+      // one row per view and storyline; a view fed from two storylines keeps one number
+      expect(legendText(svg)).toEqual([
+        "Fed from outside this storyline",
+        "1.Overdue Loans To Notify— Tool Checked Out, Loan Extended, Tool Returned (storyline \"Lend a tool\")",
+        "1.Overdue Loans To Notify— Loan Written Off (storyline \"Write off a loan\")",
+        "2.Notices Sent— Loan Extended (storyline \"Lend a tool\")",
+        "Kept current by",
+        "Overdue Loans To Notify— Loan Extended, Tool Returned, Loan Written Off",
+        "Notices Sent— Loan Extended",
+      ]);
+    });
+
+    it("moves nothing: every box, header, lane label and edge path is where em 1.24.0 drew it", async () => {
+      const sub = chase(shed().model);
+      const svg = composeSvg(await layoutDot(sub.dot), sub.model, sub.grid, "test/fixtures/gh589", "test/fixtures/gh589/storylines");
+      // storyline.main.svg is this storyline as main rendered it before GH #589 and GH #625.
+      const before = readFileSync("test/fixtures/gh589/storylines/storyline.main.svg", "utf8");
+      expect(nodes(before).length).toBeGreaterThan(10);
+      expect(nodes(svg)).toEqual(nodes(before));
+      expect(edges(before).length).toBeGreaterThan(0);
+      expect(edges(svg)).toEqual(edges(before));
+      const band = (s: string) => /<g class="em-storyline-bands">[\s\S]*?<\/g>/.exec(s)?.[0];
+      expect(band(svg)).toBe(band(before));
+      // and no column was added for a source
+      expect(sub.model.slices.map((s) => s.name)).toEqual(["Overdue Loans To Notify", "Send Overdue Notice", "Notices Sent"]);
+      // the whole document differs from the old one by the stubs, the legend section and the canvas height only
+      const stripped = svg
+        .replace(/<g class="em-outside-sources">[\s\S]*?<\/g><\/g>/, "")
+        .replace(/<text [^>]*>Fed from outside this storyline<\/text>(<text [^>]*><tspan [^>]*>\d+\.<\/tspan>[\s\S]*?<\/text>)+/, "");
+      const sameButHeights = (s: string) =>
+        s.replace(/height="[\d.]+pt"/, "").replace(/viewBox="[^"]*"/, "").replace(/<g class="em-note-legend">[\s\S]*$/, "");
+      expect(sameButHeights(stripped)).toBe(sameButHeights(before));
+    });
+
+    it("--hide-updates-from draws no stub and no legend section: the 1.24.0 picture", async () => {
+      const sub = chase(shed().model);
+      const svg = composeSvg(await layoutDot(sub.dot), sub.model, sub.grid, "test/fixtures/gh589", "test/fixtures/gh589/storylines", {
+        hideUpdatesFrom: true,
+      });
+      expect(svg).toBe(readFileSync("test/fixtures/gh589/storylines/storyline.main.svg", "utf8"));
+    });
+
+    it("an event in no storyline is named without one; a source inside the storyline is not listed", async () => {
+      const src = `
+persona Clerk
+context Stock
+slice "Receive" {
+  ui Goods In @Clerk
+  command Receive Stock
+  event Stock Received @Stock
+}
+storyline "Count" {
+  slice "Adjust" {
+    ui Count Screen @Clerk
+    command Adjust Stock
+    event Stock Adjusted @Stock
+  }
+  slice "Board" {
+    view Availability from "Stock Received", "Stock Adjusted"
+    ui Stock Screen @Clerk
+  }
+}
+`;
+      const { model } = compile(src);
+      const sub = buildStorylineDiagram(model, model.storylines![0]);
+      expect([...sub.model.outsideSources!.values()]).toEqual([[{ name: "Stock Received", storyline: undefined }]]);
+      const svg = composeSvg(await layoutDot(sub.dot), sub.model, sub.grid, ".", ".");
+      expect(legendText(svg)).toEqual(["Fed from outside this storyline", "1.Availability— Stock Received"]);
+    });
+
+    it("a storyline with no outside source, the full render and --slice carry no marker", async () => {
+      const { model, dot, grid } = shed();
+      expect(model.outsideSources).toBeUndefined();
+      expect(composeSvg(await layoutDot(dot), model, grid, ".", ".")).not.toContain("em-outside-sources");
+      const lend = buildStorylineDiagram(model, model.storylines!.find((s) => s.name === "Lend a tool")!);
+      expect(lend.model.outsideSources).toBeUndefined();
+      const lendSvg = composeSvg(await layoutDot(lend.dot), lend.model, lend.grid, ".", ".");
+      expect(lendSvg).not.toContain("outside");
+      const slice = buildSliceDiagram(model, model.slices.findIndex((s) => s.name === "Overdue Loans To Notify"));
+      expect(slice.model.outsideSources).toBeUndefined();
+      const sliceSvg = composeSvg(await layoutDot(slice.dot), slice.model, slice.grid, ".", ".");
+      expect(sliceSvg).not.toContain("outside");
+    });
+  });
 });
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -667,4 +796,29 @@ describe("CLI: em render --storyline", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("marks a view fed from outside the storyline in the SVG and a raster format; --hide-updates-from leaves the mark out (GH #625)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "em-storyline-outside-"));
+    try {
+      const em = (args: string[]) =>
+        spawnSync(process.execPath, [TSX, CLI, ...args], { cwd: dir, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+      writeFileSync(join(dir, "shed.em"), readFileSync(join(ROOT, "test/fixtures/gh589/shed.em"), "utf8"));
+      expect(em(["render", "shed.em", "--storyline", "Chase an overdue loan"]).status).toBe(0);
+      const svg = readFileSync(join(dir, "storylines", "chase-an-overdue-loan.svg"), "utf8");
+      expect(svg).toContain('<g class="em-outside-sources">');
+      expect(svg).toContain("Fed from outside this storyline");
+      expect(em(["render", "shed.em", "--storyline", "Chase an overdue loan", "-o", "chase.png"]).status).toBe(0);
+      expect(readFileSync(join(dir, "chase.png")).subarray(1, 4).toString()).toBe("PNG");
+      expect(em(["render", "shed.em", "--storyline", "Chase an overdue loan", "--hide-updates-from", "-o", "old.svg"]).status).toBe(0);
+      expect(readFileSync(join(dir, "old.svg"), "utf8")).toBe(
+        readFileSync(join(ROOT, "test/fixtures/gh589/storylines/storyline.main.svg"), "utf8"),
+      );
+      // --map writes the same marked subset per storyline
+      expect(em(["render", "shed.em", "--map"]).status).toBe(0);
+      expect(readFileSync(join(dir, "storylines", "chase-an-overdue-loan.svg"), "utf8")).toBe(svg);
+      expect(readFileSync(join(dir, "storylines", "lend-a-tool.svg"), "utf8")).not.toContain("em-outside-sources");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

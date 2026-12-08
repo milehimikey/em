@@ -99,6 +99,21 @@ describe("em watch --serve --storyline: the subset endpoint", () => {
     }
   });
 
+  it("a subset page marks a view fed from outside the storyline, as `em render --storyline` does (GH #625)", async () => {
+    const { model } = compile(readFileSync("test/fixtures/gh589/shed.em", "utf8"));
+    const st = model.storylines!.find((s) => s.name === "Chase an overdue loan")!;
+    const sub = buildStorylineDiagram(model, st);
+    const page = embedStorylinePicker(
+      composeSvg(await layoutDot(sub.dot), sub.model, sub.grid, ".", "."),
+      storylineVariants(model, "shed.svg", storylineFileFor(st.name)),
+    );
+    expect(page.match(/<g class="em-outside-sources">/g)).toHaveLength(1);
+    expect(page).toContain("Fed from outside this storyline");
+    // the full model's page, which the picker also offers, carries none
+    const full = compile(readFileSync("test/fixtures/gh589/shed.em", "utf8"));
+    expect(composeSvg(await layoutDot(full.dot), full.model, full.grid, ".", ".")).not.toContain("em-outside-sources");
+  });
+
   it("a storyline's subset holds the storyline's own slices only — nothing from outside it is drawn (2026-11-03 ruling)", async () => {
     dir = mkdtempSync(join(tmpdir(), "em-watch-storyline-"));
     const { currentFile } = await renderVariant(dir, "model.svg", "Retire a product");

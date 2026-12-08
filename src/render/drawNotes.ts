@@ -21,6 +21,11 @@
 //     element and issue text, an "Accepted Divergences" section mapping each teal
 //     number to its element and divergence text, and a "Loops" section mapping each
 //     indigo number to the event and the view it re-feeds — each present only when non-empty.
+//   - in a storyline render only (GH #625): a short stub arrow under the bottom edge of each
+//     view that reads events recorded outside the storyline, in the event link colour, with its
+//     own footnote number, and a "Fed from outside this storyline" legend section naming those
+//     events and the storyline each is in. The events have no box in the picture, so without
+//     the stub the view would read as unfed. Nothing is added to the layout.
 // An element may carry a note, an issue, and a divergence all at once: note/issue sit on
 // the top corners, divergence and loops-to sit on the bottom corners, so none of them
 // overlap, and each keeps its own independent numbering (a "1" note, a "1" issue, a "1"
@@ -41,9 +46,9 @@
 // (src/render/sliceOverlay.ts) opens that same doc directly, flagging the binding note
 // too would just be clutter.
 
-import { Element, NormalizedModel } from "../model/model.js";
+import { Element, NormalizedModel, OutsideSource } from "../model/model.js";
 import { computeRefs } from "../model/refs.js";
-import { Rect } from "./svgGeometry.js";
+import { Box, Rect } from "./svgGeometry.js";
 import { edgeColorFor } from "../emit/theme.js";
 import { tint, UPDATES_DASH, UPDATES_STROKE_WIDTH, UPDATES_TINT } from "./drawEdges.js";
 
@@ -58,6 +63,9 @@ const DIVERGENCE_STROKE = "#00695C"; // dark teal
 const LOOP_FILL = "#5C6BC0"; // indigo (MIL-199: loops-to — the one marker with no drawn arrow)
 const LOOP_STROKE = "#283593"; // dark indigo
 const UPDATES_STROKE = "#2E7D32"; // dark green (`updates from`: the "Kept current by" legend section)
+const OUTSIDE_STROKE = "#8A5A0B"; // dark event amber (GH #625: the outside-source stub's number and legend section)
+const OUTSIDE_STUB_X = 20; // the stub's distance from the view's left edge: clear of the centred arrows in
+const OUTSIDE_STUB_LEN = 13; // how far the stub reaches below the view's bottom edge
 const UPDATES_KEY_W = 26; // length of the dashed sample line that keys the section to the drawn links
 
 /**
@@ -99,6 +107,15 @@ export function loopedElements(model: NormalizedModel): Element[] {
  *  themselves are drawn dashed by render/drawEdges.ts (GH #589), and there is no marker. */
 export function updatedElements(model: NormalizedModel): Element[] {
   return model.elements.filter((el) => (el.updatesFrom ?? []).length > 0);
+}
+
+/** Views of a storyline render that read events recorded outside the storyline (GH #625), in
+ *  document order. Index + 1 is the footnote number. Empty for every other render: only
+ *  render/storylineDiagram.ts sets `outsideSources`. */
+export function outsideFedElements(model: NormalizedModel): Element[] {
+  const outside = model.outsideSources;
+  if (!outside || outside.size === 0) return [];
+  return model.elements.filter((el) => outside.has(el.id));
 }
 
 /** How to turn an element's note into the link href (default: the raw note path). */
@@ -166,6 +183,54 @@ export function buildLoopsToMarkers(
   });
 
   return `<g class="em-loops-to">${markers.join("")}</g>`;
+}
+
+/**
+ * The stub arrow under each view fed from outside the storyline (GH #625), or an empty string
+ * when there is none, so a render without such a view is what it was to the byte. `bbox` is the
+ * extent drawn, for the caller to make sure the canvas holds it.
+ */
+export function buildOutsideSourceMarkers(
+  model: NormalizedModel,
+  rects: Map<string, Rect>,
+): { group: string; bbox: Box | null } {
+  const markers: string[] = [];
+  const box: Box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+
+  outsideFedElements(model).forEach((el, i) => {
+    const r = rects.get(el.id);
+    if (!r) return;
+    const x = Math.min(r.left + OUTSIDE_STUB_X, (r.left + r.right) / 2 - 12);
+    const tail = r.bottom + OUTSIDE_STUB_LEN;
+    markers.push(outsideSourceMarker(el, model.outsideSources?.get(el.id) ?? [], i + 1, x, r.bottom, tail));
+    box.minX = Math.min(box.minX, x - 16);
+    box.maxX = Math.max(box.maxX, x + 4);
+    box.minY = Math.min(box.minY, r.bottom);
+    box.maxY = Math.max(box.maxY, tail + 3);
+  });
+
+  if (markers.length === 0) return { group: "", bbox: null };
+  return { group: `<g class="em-outside-sources">${markers.join("")}</g>`, bbox: box };
+}
+
+/** One stub: an open ring (the source is somewhere else), a short line up from it and an
+ *  arrowhead touching the view's bottom edge, with the footnote number beside the ring. Drawn
+ *  as paths, so it needs no glyph from a font. Tooltip-only, like issue and divergence. */
+function outsideSourceMarker(el: Element, sources: OutsideSource[], num: number, x: number, bottom: number, tail: number): string {
+  const color = edgeColorFor("event");
+  const named = sources.map((s) => esc(s.name) + (s.storyline ? ` (storyline "${esc(s.storyline)}")` : "")).join(", ");
+  const tip = bottom + 1;
+  const head = `M${n(x)},${n(tip)} L${n(x - 3.5)},${n(tip + 6)} L${n(x + 3.5)},${n(tip + 6)} Z`;
+  const shaft = `M${n(x)},${n(tail - 3)} L${n(x)},${n(tip + 5)}`;
+  return (
+    `<g><title>${num}. "${esc(el.name)}" is fed from outside this storyline: ${named}</title>` +
+    `<path d="${shaft}" fill="none" stroke="${color}" stroke-width="1.5"/>` +
+    `<path d="${head}" fill="${color}" stroke="${color}" stroke-width="1" stroke-linejoin="round"/>` +
+    `<circle cx="${n(x)}" cy="${n(tail)}" r="3" fill="#FFFFFF" stroke="${color}" stroke-width="1.5"/>` +
+    `<text x="${n(x - 6)}" y="${n(tail + 3)}" text-anchor="end" font-family="Helvetica" ` +
+    `font-weight="bold" font-size="10" fill="${OUTSIDE_STROKE}" stroke="#FFFFFF" stroke-width="2.5" ` +
+    `paint-order="stroke" stroke-linejoin="round">${num}</text></g>`
+  );
 }
 
 type Corner = "left" | "right";
@@ -287,11 +352,37 @@ function loopRows(model: NormalizedModel): LoopRow[] {
   );
 }
 
+/** One "Fed from outside this storyline" legend entry (GH #625): the events of one storyline
+ *  (or of no storyline) that a marked view reads. A view fed from several storylines produces
+ *  several entries sharing the same `num`, as a `loops-to` event with several targets does. */
+interface OutsideRow {
+  el: Element;
+  names: string[];
+  storyline?: string;
+  num: number;
+}
+
+/** Flatten `outsideFedElements(model)` into one row per view and storyline, numbering by VIEW.
+ *  Storylines come in the order the view's `from` list first reaches them. */
+function outsideRows(model: NormalizedModel): OutsideRow[] {
+  return outsideFedElements(model).flatMap((el, i) => {
+    const rows: OutsideRow[] = [];
+    for (const s of model.outsideSources?.get(el.id) ?? []) {
+      const found = rows.find((r) => r.storyline === s.storyline);
+      if (found) found.names.push(s.name);
+      else rows.push({ el, names: [s.name], storyline: s.storyline, num: i + 1 });
+    }
+    return rows;
+  });
+}
+
 /**
  * Grow the canvas and append a legend below the diagram: a "Notes" section (if any
  * element has a note), an "Issues" section (if any element has an open issue), an
  * "Accepted Divergences" section (if any element has one), and a "Loops" section (if any
- * event has a `loops-to` clause). Returns the SVG unchanged if there's nothing to show or
+ * event has a `loops-to` clause), then the two sections about what feeds a view: "Fed from outside
+ * this storyline" (a storyline render with such a view, GH #625; left out with `updatesDrawn`
+ * false, see render.ts) and "Kept current by" (any `updates from`). Returns the SVG unchanged if there's nothing to show or
  * the dimensions can't be parsed.
  */
 export function appendNoteLegend(
@@ -305,7 +396,15 @@ export function appendNoteLegend(
   const diverged = divergedElements(model);
   const loops = loopRows(model);
   const updated = updatedElements(model);
-  if (noted.length === 0 && issued.length === 0 && diverged.length === 0 && loops.length === 0 && updated.length === 0) {
+  const outside = updatesDrawn ? outsideRows(model) : [];
+  if (
+    noted.length === 0 &&
+    issued.length === 0 &&
+    diverged.length === 0 &&
+    loops.length === 0 &&
+    updated.length === 0 &&
+    outside.length === 0
+  ) {
     return svg;
   }
 
@@ -323,7 +422,8 @@ export function appendNoteLegend(
   const divergencesH = diverged.length > 0 ? HEAD_H + diverged.length * LINE_H : 0;
   const loopsH = loops.length > 0 ? HEAD_H + loops.length * LINE_H : 0;
   const updatedH = updated.length > 0 ? HEAD_H + updated.length * LINE_H : 0;
-  const legendH = PAD_TOP + notesH + issuesH + divergencesH + loopsH + updatedH + PAD_BOTTOM;
+  const outsideH = outside.length > 0 ? HEAD_H + outside.length * LINE_H : 0;
+  const legendH = PAD_TOP + notesH + issuesH + divergencesH + loopsH + outsideH + updatedH + PAD_BOTTOM;
   const newVh = vh + legendH;
   const newHpt = (+hpt[1]) * (newVh / vh); // keep the pt:viewBox ratio (handles scaling)
   const top = minY + vh; // legend sits just below the diagram, in root coords
@@ -388,6 +488,18 @@ export function appendNoteLegend(
     sectionY += loopsH;
   }
 
+  if (outside.length > 0) {
+    // GH #625: directly above "Kept current by", so the two sections about a view's sources read
+    // as one block: first the events that have no box here, then the ones that only update rows.
+    sections +=
+      `<text x="${n(minX + PAD_X)}" y="${n(sectionY + 14)}" font-family="Helvetica" ` +
+      `font-weight="bold" font-size="12" fill="${OUTSIDE_STROKE}">Fed from outside this storyline</text>`;
+    sections += outside
+      .map((r, i) => outsideRow(r, minX + PAD_X, sectionY + HEAD_H + i * LINE_H + 13))
+      .join("");
+    sectionY += outsideH;
+  }
+
   if (updated.length > 0) {
     // GH #589: when the links are drawn, a dashed sample in their style sits before the heading
     // and keys it to them. With the links hidden the section is what it was before, to the byte.
@@ -416,6 +528,20 @@ export function appendNoteLegend(
     `</g>`;
 
   return out.replace(/(<\/g>\s*)(<\/svg>)/, (_m, g: string, end: string) => g + legend + end);
+}
+
+/** One "Fed from outside this storyline" legend row: `N. View — Event A, Event B (storyline
+ *  "Other")`; events recorded in no storyline are named without one. Same shape as a "Kept
+ *  current by" row, which follows it. */
+function outsideRow(r: OutsideRow, x: number, y: number): string {
+  const where = r.storyline ? ` (storyline "${esc(r.storyline)}")` : "";
+  return (
+    `<text x="${n(x)}" y="${n(y)}" font-family="Helvetica" font-size="11" fill="#202124">` +
+    `<tspan font-weight="bold" fill="${OUTSIDE_STROKE}">${r.num}.</tspan>` +
+    `<tspan dx="6">${esc(r.el.name)}</tspan>` +
+    `<tspan dx="6" fill="#5F6368">— ${esc(r.names.join(", "))}${where}</tspan>` +
+    `</text>`
+  );
 }
 
 /** One "Kept current by" legend row: `<View> — Event A, Event B` (no number: the row names the

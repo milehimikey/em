@@ -418,7 +418,9 @@ program
   .option(
     "--hide-updates-from",
     "leave `updates from` links out of the picture (drawn dashed by default since 1.25.0); the " +
-      "\"Kept current by\" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew",
+      "\"Kept current by\" legend still lists them. In a storyline render it also leaves out the " +
+      "stub and legend section of a view fed from outside the storyline (GH #625). Gives the " +
+      "picture em 1.21.0 to 1.24.0 drew",
   )
   .action(async (file: string, opts) => {
     const draw: DrawOptions = { hideUpdatesFrom: !!opts.hideUpdatesFrom };
@@ -2719,8 +2721,9 @@ program
   .option(
     "--storyline <name>",
     "GH #309 (deferred from #277): filter the live view to one storyline's subset — the same " +
-      "subset `em render --storyline` draws (its own slices in order, plus dimmed stub columns " +
-      "for what they read from outside it and the `after` end state). Whenever the model " +
+      "subset `em render --storyline` draws (its own slices in order and nothing from outside " +
+      "it; a view fed from outside the storyline carries a stub, and the legend names the " +
+      "outside events and their storylines). Whenever the model " +
       "declares any storylines the viewer also offers a picker to switch to the full model or " +
       "another declared storyline, live, without restarting. An unknown name errors, listing " +
       "the declared storylines; requires --serve",
@@ -2728,7 +2731,9 @@ program
   .option(
     "--hide-updates-from",
     "leave `updates from` links out of the picture (drawn dashed by default since 1.25.0); the " +
-      "\"Kept current by\" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew",
+      "\"Kept current by\" legend still lists them. In a storyline render it also leaves out the " +
+      "stub and legend section of a view fed from outside the storyline (GH #625). Gives the " +
+      "picture em 1.21.0 to 1.24.0 drew",
   )
   .action(async (file: string, opts) => {
     const draw: DrawOptions = { hideUpdatesFrom: !!opts.hideUpdatesFrom };
