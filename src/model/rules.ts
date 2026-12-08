@@ -44,6 +44,12 @@ export interface RuleDef {
    *  the MCP `slice_ready` tool — it is listed under `advisories[]` instead — unless the run is
    *  `--strict`, which promotes it to an error. */
   advisory?: true;
+  /** True for a rule outside the shape family whose findings a `.event-modeling.md` Decisions-log
+   *  bullet may accept (GH #595, `shape-accepted:` / `accepted:`; src/catalog/acceptedFindings.ts).
+   *  Shape-family rules are acceptable without it. Only for warnings a model's owners can decide to
+   *  keep: an accepted finding is listed separately, is not counted, and gates nothing. Never set it
+   *  on an error-severity rule (an error is never accepted, whatever this says). */
+  acceptable?: true;
 }
 
 export const RULES = {

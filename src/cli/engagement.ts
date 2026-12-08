@@ -62,6 +62,7 @@ import {
   validateContextPaths,
 } from "./engagementFile.js";
 import { shapeRuleCodes } from "./shape.js";
+import { acceptFindings, type Acceptance } from "../catalog/acceptedFindings.js";
 import { isPublicTouchingSlice } from "../catalog/apiFirst.js";
 import { ENGAGEMENT_SCHEMA_VERSION, ENGAGEMENT_UNITS_SCHEMA_VERSION } from "../emit/engagementJson.js";
 import { loadModelPlaces } from "../codemap/modelPlaces.js";
@@ -78,6 +79,20 @@ export interface EngagementModelInput {
   contract: ContractCheckInput;
   /** The unconditional `em validate` diagnostic set (compile + fs-aware checks). */
   allDiagnostics: Diagnostic[];
+}
+
+/** GH #595: the model's diagnostics after its accepted findings are taken out — what pre-flight and
+ *  each slice's readiness verdict count. The bullets are read from the state file beside
+ *  `input.file` here, not by whoever built the input, so the CLI, the MCP tool and a test that
+ *  builds its own input all get the same answer. Read once per input. */
+const acceptanceByInput = new WeakMap<EngagementModelInput, Acceptance>();
+function acceptanceOf(input: EngagementModelInput): Acceptance {
+  let a = acceptanceByInput.get(input);
+  if (!a) {
+    a = acceptFindings(input.file, input.allDiagnostics);
+    acceptanceByInput.set(input, a);
+  }
+  return a;
 }
 
 // ---- units ----
@@ -674,7 +689,7 @@ export function computePreflight(input: EngagementModelInput, members: string[],
 
   // doc-model-mismatch: one finding per slice, every mismatch message folded in
   const byUnit = new Map<string, string[]>();
-  for (const d of input.allDiagnostics) {
+  for (const d of acceptanceOf(input).diagnostics) {
     if (!DOC_MODEL_CODES.has(d.code)) continue;
     const unit = members.find((k) => d.refs?.some((r) => r === k || r.startsWith(`${k}/`)));
     if (!unit) continue;
@@ -692,10 +707,11 @@ export function computePreflight(input: EngagementModelInput, members: string[],
 
   // shape (GH #282): the advisory shape-family lints (RULES `family: "shape"`) whose refs touch an
   // engagement slice — one finding per rule, naming the engagement slices it spans. A run that
-  // straddles the engagement boundary still counts for the member slices it names.
+  // straddles the engagement boundary still counts for the member slices it names. GH #595: a
+  // finding accepted by a Decisions-log bullet is not in the set, so it raises nothing here.
   for (const code of shapeRuleCodes()) {
     const spanned = new Set<string>();
-    for (const d of input.allDiagnostics.filter((x) => x.code === code)) {
+    for (const d of acceptanceOf(input).diagnostics.filter((x) => x.code === code)) {
       for (const r of d.refs ?? []) {
         const unit = members.find((k) => r === k || r.startsWith(`${k}/`));
         if (unit) spanned.add(unit);
@@ -707,7 +723,7 @@ export function computePreflight(input: EngagementModelInput, members: string[],
       kind: "shape",
       subject: code,
       slices,
-      message: `shape lint ${code} fires on ${slices.length} of the engagement's slices (${slices.join(", ")}) — fix it, or confirm it is already accepted (\`shape-accepted: ${code} <refs> — <reason>\` in .event-modeling.md \`## Decisions log\`; pre-flight does not read the log), before fan-out`,
+      message: `shape lint ${code} fires on ${slices.length} of the engagement's slices (${slices.join(", ")}) — fix it, or accept it (\`shape-accepted: ${code} <refs> — <reason>\` in .event-modeling.md \`## Decisions log\`; pre-flight reads the log, and an accepted finding is not listed), before fan-out`,
     });
   }
 
@@ -747,7 +763,8 @@ export function buildEngagementPlan(input: EngagementModelInput, engagementFile:
     // being built now) is not done, so its state is not inferred from the doc.
     const late = finishedHere(entry) ? null : lateUnitsOf(input, idx, key);
     const { state, stateInferred } = effectiveState(entry, (idx.docShipped.get(key) ?? false) && late === null, idx.docOpenRevision.get(key) ?? false);
-    const readiness = computeSliceReadiness(input.model, input.refs, input.baseDir, key, input.contract, input.allDiagnostics);
+    const acceptance = acceptanceOf(input);
+    const readiness = computeSliceReadiness(input.model, input.refs, input.baseDir, key, input.contract, acceptance.diagnostics, {}, acceptance.accepted);
     const scoped = readiness.scoped;
     // GH #587: a shipped slice is "not ready" only because its doc says `implemented`. With a
     // unit still to build that is no reason to hold it: the spec it builds from was ratified.

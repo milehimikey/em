@@ -466,7 +466,7 @@ and the `repos:` of the governing `system.yaml` — see
 | `--list-public` | Print only events and views marked `public` (slice, kind, name, line) — an integration-surface audit, never affects the exit code. A `public` view with no `ui`/reaction reading it anywhere in this model gets a "(no in-model reader)" note (MIL-215) — an audit hint, not a warning: a genuinely cross-model `public` view's reader lives in another model, which `em validate` can't see (`em system <manifest>` checks that claim). |
 | `--fail-on-issues` | Exit non-zero if the model has any open issues (opt-in — issues are warnings and don't block by default) |
 | `--check-signed-bodies` | (GH #257) Opt-in: compare every slice doc that records a `ratifiedHash:` — any status, `implemented` included — to its body; a mismatch is `slice-body-changed-since-ratification` (error, [validation.md](validation.md#signed-bodies)). Joins the normal diagnostic list, so `--json` and the exit code see it like any other finding |
-| `--shape` | (GH #282) Run only the advisory **shape-family** lints and print a table (rule, count, first ref, docs anchor) — see [`--shape`](#--shape-gh-282). Exit 0 always; cannot be combined with `--slice-ready`, `--list-*`, `--fail-on-issues` or `--check-signed-bodies` |
+| `--shape` | (GH #282) Run only the advisory **shape-family** lints and print a table (rule, count, first ref, docs anchor) — see [`--shape`](#--shape-gh-282). Exit 0 always; cannot be combined with `--slice-ready`, `--list-*`, `--fail-on-issues` or `--check-signed-bodies`. A finding accepted in the Decisions log is listed apart and not counted (GH #595) |
 | `--waive-file <path>` | With `--shape` only: a baseline file (`#` comments, missing file = no waivers; lines are `<rule-code> <slice-key>`, or a bare `<slice-key>` that waives **all** shape rules on it) whose shape findings are listed as waived and not counted |
 | `--slice-ready <key>` | Readiness gate for one slice ([slice key](#slice-keys)) — see below. Takes priority over `--list-*`/`--fail-on-issues` if combined. |
 | `--strict` | (GH #293) Promote advisory lints (rules marked advisory in [validation.md](validation.md#scenario-quality), today the scenario-quality warnings) to errors. Plain `em validate` exits non-zero on them; with `--slice-ready` they block readiness. Without `--strict` an advisory lint never gates `--slice-ready`. Refused together with `--shape` (shape findings never gate) |
@@ -493,17 +493,24 @@ Every diagnostic in all three shapes below carries `usageCategory`, sourced from
 registry (the same fixed vocabulary [usage-data.md](usage-data.md)'s Categories tables draw
 from) — dedupe that field yourself rather than reaching for a separate flag; there isn't one.
 
-**Plain `em validate model.em --json`** (`validateSchemaVersion: "1.0"`):
+**Plain `em validate model.em --json`** (`validateSchemaVersion: "1.1"`):
 
 ```json
 {
-  "validateSchemaVersion": "1.0",
+  "validateSchemaVersion": "1.1",
   "generator": { "name": "@milehimikey/em", "version": "…" },
   "file": "model.em",
   "ok": false,
-  "summary": { "errors": 1, "warnings": 2, "total": 3 },
+  "summary": { "errors": 1, "warnings": 2, "total": 3, "accepted": 1 },
   "diagnostics": [
     { "severity": "error", "code": "view-from-unresolved", "message": "…", "line": 4, "refs": ["checkout/view.…"], "usageCategory": "view references unknown event" }
+  ],
+  "accepted": [
+    { "severity": "warning", "code": "timeline-entity-clustered", "message": "…", "line": 1, "refs": ["create-class", "rename-class"], "usageCategory": "…",
+      "accepted": true, "acceptedBy": [ { "line": 12, "date": "2026-10-18", "reason": "one entity, CRUD on purpose" } ] }
+  ],
+  "acceptedNotes": [
+    { "kind": "stale", "line": 13, "text": "2026-10-18: shape-accepted: retry-slice-of set-price — …", "rule": "retry-slice-of", "refs": ["set-price"], "message": "accepted bullet at .event-modeling.md:13 (retry-slice-of set-price) matches no current finding — stale; remove it, or correct its refs" }
   ]
 }
 ```
@@ -513,12 +520,32 @@ Each diagnostic is `serializeDiagnostic()`'s shape (same as `em export`/`em diff
 `severity`, `code`, `message`, `line`, `refs`) plus `usageCategory`. `refs` are export refs;
 invariant-scoped rules (`command-second-intent`) also list the bare `INV-…` ids they concern.
 
-**`--slice-ready <key> --json`** (`validateSliceReadySchemaVersion: "1.5"`) — see the
+**Accepted findings** (schema `1.1`, GH #595, [validation.md](validation.md#accepted-findings)).
+A finding accepted by a `shape-accepted:` / `accepted:` bullet in `.event-modeling.md`
+`## Decisions log` is not in `diagnostics` and not counted in `summary.warnings` / `summary.total`.
+It is listed in `accepted[]`: the diagnostic's own fields, `accepted: true`, and `acceptedBy`, the
+bullet(s) that cover it (`line` in the state file, `date`, `reason`). `summary.accepted` counts
+them. `acceptedNotes[]` lists the accepted bullets that did nothing: `kind` is `stale`,
+`unknown-rule`, `rule-not-acceptable` or `unparseable`; `line` and `text` are the bullet; `rule`
+is the rule it names (`null` when it names none); `refs` the refs it lists; `message` the sentence
+printed on stderr after `note: `. Notes never change `ok` or the exit code. With no state file or
+no accepted bullet, `accepted` and `acceptedNotes` are `[]` and `summary.accepted` is `0`.
+
+In text mode the accepted findings are printed on stdout after the diagnostics, and a model with
+nothing else left still ends with `ok — no issues`:
+
+```
+accepted (1, not counted):
+  timeline-entity-clustered: create-class, rename-class, retire-class — one entity, CRUD on purpose
+ok — no issues
+```
+
+**`--slice-ready <key> --json`** (`validateSliceReadySchemaVersion: "1.6"`) — see the
 `--slice-ready` section below for what each gate means:
 
 ```json
 {
-  "validateSliceReadySchemaVersion": "1.5",
+  "validateSliceReadySchemaVersion": "1.6",
   "generator": { "name": "@milehimikey/em", "version": "…" },
   "file": "model.em",
   "sliceKey": "checkout",
@@ -528,7 +555,9 @@ invariant-scoped rules (`command-second-intent`) also list the bare `INV-…` id
   "ready": false,
   "blockedBy": [ "slice-ready-status-not-ready", "slice-ready-open-questions-unchecked" ],
   "diagnostics": [ … ],
-  "advisories": [ … ]
+  "advisories": [ … ],
+  "accepted": [ … ],
+  "acceptedNotes": [ … ]
 }
 ```
 
@@ -560,6 +589,15 @@ ready-to-implement — blocked by:`. Every other warning (`command-repeated-acro
 `doc-model-*`, `note-binding-*`, shape lints, ...) stays in `diagnostics`, never appears in
 `blockedBy`, and never flips `ready` or the exit code. `--strict` promotes advisory rules only
 (see `advisories`); it is not a way to make other warnings gate.
+
+**`accepted`** and **`acceptedNotes`** (top-level, added in schema `1.6`, GH #595) have the shape
+they have in the plain document above. `accepted` lists the findings concerning this slice that a
+`shape-accepted:` / `accepted:` bullet accepts ([validation.md](validation.md#accepted-findings));
+they are not in `diagnostics` or `advisories`, never appear in `blockedBy` and never flip `ready`.
+`acceptedNotes` lists only the notes of bullets that list a ref under this slice. Text mode prints
+the same `accepted (N, not counted):` block before the verdict line. No rule on the gating list
+above can be accepted today, so in this release an accepted finding changes what is listed, never
+the verdict.
 
 `gates.ratified` (added in schema `1.2`, MIL-259) is `true` when the doc carries a non-empty
 `ratifiedBy:`. It is informational like the other gates: the blocking verdict is the
@@ -629,15 +667,37 @@ slice-outside-storyline     0      -             docs/validation.md#storylines
 
 It is **advisory: the exit code is 0 whatever it finds** (the design skill's exit gate reads the output,
 see [validation.md#the-shape-exit-gate](validation.md#the-shape-exit-gate)). `--json` prints
-`shapeSchemaVersion` **`1.0`**:
+`shapeSchemaVersion` **`1.1`**:
 
 ```
 { shapeSchemaVersion, generator, file, clean, modelErrors,
-  summary: { findings, waived, rules }, staleWaivers: [line],
+  summary: { findings, waived, accepted, rules }, staleWaivers: [line],
+  acceptedNotes: [{ kind, line, text, rule, refs, message }],
   rules: [{ code, title, docAnchor, count,
-            findings: [{ message, line, refs }],     // counted
-            waived:   [{ message, line, refs }] }] } // excused by --waive-file, never counted
+            findings: [{ message, line, refs }],                // counted
+            waived:   [{ message, line, refs, accepted }],      // excused by --waive-file, never counted
+            accepted: [{ message, line, refs, accepted: true,   // accepted in the Decisions log, never counted
+                         acceptedBy: [{ line, date, reason }] }] }] }
 ```
+
+**Accepted findings** (schema `1.1`, GH #595). The command reads the `shape-accepted:` /
+`accepted:` bullets of `.event-modeling.md` `## Decisions log` beside the model
+([validation.md](validation.md#accepted-findings)). An accepted finding is not in the rule's
+`findings` or `count` and does not make `clean` false; it is under the rule's `accepted`, and
+`summary.accepted` totals them. The text table counts it out and lists it below:
+
+```
+accepted (1, not counted):
+  timeline-entity-clustered: create-class, rename-class, retire-class — one entity, CRUD on purpose
+
+ok — no shape findings
+```
+
+A finding that a waive file excuses stays under `waived` whether or not a bullet accepts it; its
+`accepted` field says which (`true`: a bullet covers it too). Neither the waiver nor the bullet is
+then stale. `acceptedNotes` lists the accepted bullets that did nothing (stale, unknown rule, a rule
+that cannot be accepted, unparseable); each is also a `note:` line on stderr. Notes change nothing
+else.
 
 `clean` is `summary.findings === 0`; `modelErrors` counts error diagnostics elsewhere in the model (the
 shape view is incomplete while it is non-zero). `--waive-file <path>` baselines an estate: a finding is
@@ -2972,7 +3032,7 @@ Plan schema **`1.3`** (GH #282) adds one more `preflight[].kind`:
 
 | `preflight[].kind` | When |
 |---|---|
-| `shape` | A shape-family lint ([`em validate --shape`](#--shape-gh-282)) fires on at least one of the engagement's slices. One finding per rule, `subject` = the rule code, `slices` = the engagement slices its refs name. Fix the model, or confirm a `shape-accepted: <rule> <refs> — <reason>` bullet is already in `.event-modeling.md` `## Decisions log` (pre-flight does not read the log) before fan-out |
+| `shape` | A shape-family lint ([`em validate --shape`](#--shape-gh-282)) fires on at least one of the engagement's slices. One finding per rule, `subject` = the rule code, `slices` = the engagement slices its refs name. Fix the model, or accept the finding with a `shape-accepted: <rule> <refs> — <reason>` bullet in `.event-modeling.md` `## Decisions log` before fan-out. Pre-flight reads the log (GH #595, [validation.md](validation.md#accepted-findings)): an accepted finding raises no `shape` finding, and the same reading applies to each slice's readiness verdict. The plan's schema is unchanged |
 
 Plan schema **`1.5`** (GH #455) adds one more `preflight[].kind`:
 
@@ -6899,7 +6959,7 @@ shape `reaction-shape` migrates is itself such an error under the current `em va
 refusing up front would make that step (and the `predates-1.6` human item below) unreachable for
 exactly the repos that need them.
 
-Opt-in proposals are marked `[~]` in the step list and are not counted in the "N step(s) applicable" summary. The text report (dry-run and `--apply`) ends with a **Shape** section: `em validate --shape`'s table over the model as it stands and the `shape-accepted:` sentence (advisory, no waive file is written; `--check` and `--json` do not print it). Steps run in order and each re-reads the model the previous one wrote, so `--apply` may do more than the dry run reported (a fold can become possible only after a collapse): treat the dry run as a lower bound.
+Opt-in proposals are marked `[~]` in the step list and are not counted in the "N step(s) applicable" summary. The text report (dry-run and `--apply`) ends with a **Shape** section: `em validate --shape`'s table over the model as it stands (findings accepted in the Decisions log are read and listed apart, GH #595) and the `shape-accepted:` sentence (advisory, no waive file is written; `--check` and `--json` do not print it). Steps run in order and each re-reads the model the previous one wrote, so `--apply` may do more than the dry run reported (a fold can become possible only after a collapse): treat the dry run as a lower bound.
 
 `--apply` makes **one git commit per applicable step** (`em upgrade: <step-id> (<from> →
 <to>)`), so a reviewer can inspect or cherry-pick each one individually; refuses outright on a

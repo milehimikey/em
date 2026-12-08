@@ -38,6 +38,7 @@ import { ContractCheckInput, contractStatus, slicePublicTouching } from "./apiFi
 import { isGrandfatheredSignoff, loadRoster, rosterRefusal, sliceContexts } from "../roster/roster.js";
 import { rosterContextFor } from "../roster/context.js";
 import { computeModelKey } from "../model/qualifiedRef.js";
+import type { AcceptedFinding } from "./acceptedFindings.js";
 
 export type { ContractCheckInput } from "./apiFirst.js";
 
@@ -337,6 +338,9 @@ export interface SliceReadiness {
    *  in first-appearance order; empty exactly when `ready` is true. The same list every
    *  consumer of this verdict prints, so "why not ready" never has to be inferred from `gates`. */
   blockedBy: string[];
+  /** GH #595: the accepted findings concerning this slice (see `computeSliceReadiness`). Listed
+   *  apart from `scoped` and `advisories`; they never gate. */
+  accepted: AcceptedFinding[];
   result: SliceReadyResult | null;
 }
 
@@ -361,6 +365,11 @@ function isGateDiagnostic(d: Diagnostic): boolean {
   return GATE_WARNING_PREFIXES.some((p) => d.code.startsWith(p)) || GATE_WARNING_CODES.has(d.code);
 }
 
+/** GH #595: `allDiagnostics` is the set that still counts — the caller has already taken the
+ *  accepted findings out of it (`acceptFindings`, catalog/acceptedFindings.ts) and passes them as
+ *  `accepted`. An accepted finding therefore reaches neither `scoped` nor `advisories` nor the
+ *  gate list below: accepting a finding of a gating rule un-blocks the slice with no further code
+ *  here. Which rules can be accepted is the registry's call (`isAcceptableRule`). */
 export function computeSliceReadiness(
   model: NormalizedModel,
   refs: RefsResult,
@@ -369,10 +378,12 @@ export function computeSliceReadiness(
   contract: ContractCheckInput,
   allDiagnostics: Diagnostic[],
   options: SliceReadyOptions = {},
+  accepted: AcceptedFinding[] = [],
 ): SliceReadiness {
   const readyDiagnostics = validateSliceReady(model, refs, baseDir, sliceKey, contract, options);
   const combined = [...allDiagnostics, ...readyDiagnostics];
-  const concerning = combined.filter((d) => d.refs?.some((r) => r === sliceKey || r.startsWith(`${sliceKey}/`)));
+  const concerns = (d: Diagnostic): boolean => d.refs?.some((r) => r === sliceKey || r.startsWith(`${sliceKey}/`)) === true;
+  const concerning = combined.filter(concerns);
   const isAdvisory = (d: Diagnostic): boolean => (RULES as Record<string, { advisory?: true }>)[d.code]?.advisory === true;
   const strict = options.strict === true;
   const scoped = concerning
@@ -388,5 +399,5 @@ export function computeSliceReadiness(
   // plus the codes in GATE_WARNING_CODES) and keep gating — they ARE the gates, not lints about the slice.
   const blockedBy = [...new Set(scoped.filter((d) => d.severity === "error" || isGateDiagnostic(d)).map((d) => d.code))];
   const ready = blockedBy.length === 0;
-  return { scoped, advisories, ready, blockedBy, result };
+  return { scoped, advisories, ready, blockedBy, accepted: accepted.filter((a) => concerns(a.diagnostic)), result };
 }

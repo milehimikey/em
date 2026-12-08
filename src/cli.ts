@@ -82,6 +82,7 @@ import { planMigration, verifyMigration } from "./cli/migrateReactionShape.js";
 import { buildLedgerJson } from "./emit/ledgerJson.js";
 import { buildRefsJson } from "./emit/refsJson.js";
 import { buildShapeReport, formatShapeText } from "./cli/shape.js";
+import { acceptFindings, formatAcceptedLines, notesConcerning, type AcceptedFinding, type AcceptedNote } from "./catalog/acceptedFindings.js";
 import { checkInlineRatification } from "./cli/inlineCheck.js";
 import { buildInlineJson } from "./emit/inlineJson.js";
 import { applyRefWaivers, checkRatificationOrder, checkRefs, readWaiveFile } from "./cli/refsCheck.js";
@@ -2906,7 +2907,8 @@ program
   .option(
     "--shape",
     "GH #282: run only the advisory shape-family lints (storyline shape) and print rule / count / first ref / docs " +
-      "anchor; exit 0 always. With --json: `shapeSchemaVersion` 1.0 with per-rule finding arrays",
+      "anchor; exit 0 always. A finding accepted by a `shape-accepted:` bullet in `.event-modeling.md` is listed " +
+      "apart and not counted (GH #595). With --json: `shapeSchemaVersion` 1.1 with per-rule finding arrays",
   )
   .option(
     "--waive-file <path>",
@@ -2959,22 +2961,30 @@ program
       const { model, diagnostics, refs, source, hashSource } = compileFile(file);
       if (opts.shape) {
         const all = computeAllDiagnostics(file, model, refs, diagnostics, hashSource);
-        const report = buildShapeReport(all, opts.waiveFile ? readWaiveFile(opts.waiveFile) : []);
+        // GH #595: the accepted bullets of the state file beside the model.
+        const acceptance = acceptFindings(file, all);
+        const report = buildShapeReport(all, opts.waiveFile ? readWaiveFile(opts.waiveFile) : [], acceptance.accepted);
         const modelErrors = all.filter((d) => d.severity === "error").length;
         for (const k of report.staleWaivers) console.error(`note: waiver "${k}" (${opts.waiveFile}) excuses no shape finding — ignored`);
-        if (opts.json) process.stdout.write(buildShapeJson(file, report, modelErrors) + "\n");
+        printAcceptedNotes(acceptance.notes);
+        if (opts.json) process.stdout.write(buildShapeJson(file, report, modelErrors, acceptance.notes) + "\n");
         else console.log(formatShapeText(report, modelErrors));
         return;
       }
       // GH #257: an opt-in addition to the unconditional set, so --json, the text report and the
       // exit code all see it the same way every other diagnostic is seen.
-      const allDiagnostics = [
+      const everyDiagnostic = [
         ...computeAllDiagnostics(file, model, refs, diagnostics, hashSource),
         // An invalid em-policy.yaml refuses every write that reads it (ratify, amend, review), so
         // validate reports it too rather than leaving it to surface at sign-off.
         ...validatePolicyFile(dirname(file)),
         ...(opts.checkSignedBodies ? validateSignedBodies(model, refs, dirname(file)) : []),
       ];
+      // GH #595: findings accepted by a `shape-accepted:` / `accepted:` bullet in the state file
+      // beside the model leave the set here, before --strict promotes anything, so every mode
+      // below — the count, the exit code, the slice-ready gate — sees only what still counts.
+      const acceptance = acceptFindings(file, everyDiagnostic);
+      const allDiagnostics = acceptance.diagnostics;
       // GH #293: --strict promotes advisory lints to errors (the --slice-ready branch below does
       // its own promotion inside computeSliceReadiness, from the unpromoted set).
       const reported = opts.strict && !opts.sliceReady
@@ -3005,20 +3015,24 @@ program
         // `slice-ready-unknown-slice` error (carrying the resolver's message).
         const resolved = resolveSliceKey(model, refs, opts.sliceReady);
         const key = resolved.ok ? resolved.key : opts.sliceReady;
-        const { scoped, advisories, ready, blockedBy, result } = computeSliceReadiness(model, refs, dirname(file), key, contractInput, allDiagnostics, {
+        const { scoped, advisories, ready, blockedBy, accepted, result } = computeSliceReadiness(model, refs, dirname(file), key, contractInput, allDiagnostics, {
           requireRatifiedHash: opts.requireRatifiedHash === true,
           strict: opts.strict === true,
           rosterPath: opts.roster,
-        });
+        }, acceptance.accepted);
+        // GH #595: only the notes about a bullet naming this slice — plain `em validate` reports all.
+        const sliceNotes = notesConcerning(acceptance.notes, key);
         printDiagnostics([...scoped, ...advisories]);
+        printAcceptedNotes(sliceNotes);
         if (opts.json) {
           // MIL-128: the named gates (see computeSliceReadyGates) plus the same `scoped`
           // diagnostics and `ready` verdict driving the exit code below — replaces both the
           // scraped warning prose and the two hand-parsed English sentences.
           process.stdout.write(
-            buildSliceReadyJson(file, key, result?.gates ?? null, scoped, ready, result?.continuationOf ?? null, result?.reviewSkipped ?? null, advisories, blockedBy) + "\n",
+            buildSliceReadyJson(file, key, result?.gates ?? null, scoped, ready, result?.continuationOf ?? null, result?.reviewSkipped ?? null, advisories, blockedBy, accepted, sliceNotes) + "\n",
           );
         } else {
+          printAcceptedBlock(accepted);
           // GH #377: name the blocker in text mode too — `ready` can be false with every gate
           // true (a gating warning on one of the slice's own elements), and the codes say why.
           console.log(ready ? `slice "${key}" is ready-to-implement` : `slice "${key}" is NOT ready-to-implement — blocked by: ${blockedBy.join(", ")}`);
@@ -3052,9 +3066,12 @@ program
         }
       } else if (opts.json) {
         printDiagnostics(reported);
-        process.stdout.write(buildValidateJson(file, reported) + "\n");
+        printAcceptedNotes(acceptance.notes);
+        process.stdout.write(buildValidateJson(file, reported, acceptance.accepted, acceptance.notes) + "\n");
       } else {
         printDiagnostics(reported);
+        printAcceptedNotes(acceptance.notes);
+        printAcceptedBlock(acceptance.accepted);
         if (reported.length === 0) console.log("ok — no issues");
       }
       if (hasErrors(reported)) process.exit(1);
@@ -4977,7 +4994,7 @@ program
 function printUpgradeShapeSection(file: string): void {
   const { model, diagnostics, refs, hashSource } = compileFile(file);
   const all = computeAllDiagnostics(file, model, refs, diagnostics, hashSource);
-  const report = buildShapeReport(all, []);
+  const report = buildShapeReport(all, [], acceptFindings(file, all).accepted); // GH #595
   console.log("");
   console.log("Shape (em validate --shape, advisory):");
   console.log(formatShapeText(report, all.filter((d) => d.severity === "error").length));
@@ -5244,6 +5261,20 @@ function printDiagnostics(diags: Diagnostic[]): void {
     if (d.severity === "error") console.error(line);
     else console.warn(line);
   }
+}
+
+/** GH #595: the accepted bullets that did nothing (stale, unknown rule, unparseable), one `note:`
+ *  line each on stderr like the stale-waiver note. Never a diagnostic, never an exit code. */
+function printAcceptedNotes(notes: AcceptedNote[]): void {
+  for (const n of notes) console.error(`note: ${n.message}`);
+}
+
+/** GH #595: the findings a Decisions-log bullet accepted, listed apart on stdout. Prints nothing
+ *  when there are none, so a project without accepted bullets sees the output it always saw. */
+function printAcceptedBlock(accepted: AcceptedFinding[]): void {
+  if (accepted.length === 0) return;
+  console.log(`accepted (${accepted.length}, not counted):`);
+  for (const line of formatAcceptedLines(accepted)) console.log(line);
 }
 
 /** `em system`'s diagnostics carry their own `file` (manifest or model source) — print each in

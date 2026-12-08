@@ -183,10 +183,17 @@ Goal: a structurally complete, **validated** model with correct patterns and swi
    always 0, so read the output). Every finding is either **fixed** in the model, or **accepted**
    as one bullet in `.event-modeling.md` `## Decisions log`:
    `- YYYY-MM-DD: shape-accepted: <rule> <refs> — <reason>`
-   The gate passes only when **every remaining finding, waived or not,** has such a bullet. A
-   baseline passed as `--waive-file <path>` (lines `<rule-code> <slice-key>`) only silences the CLI
-   count for an estate; it never replaces the bullet. Re-run until each remaining finding has its
-   bullet. **Refuse to move to the slice phase otherwise** (`em state set-phase slice` waits): the
+   `em validate` reads these bullets (GH #595): `<rule>` is the rule code, `<refs>` are the
+   finding's refs (or the slice keys they sit under) separated by spaces, and a finding is accepted
+   when every one of its refs is covered. Copy both from the `--shape --json` finding. An accepted
+   finding moves to the `accepted` block and is no longer counted; a bullet that does nothing
+   (stale, unknown rule, not the documented form) is printed as a `note:` and listed in
+   `acceptedNotes` — fix or remove it.
+   The gate passes only when **every remaining finding, waived or not,** has such a bullet: the
+   re-run reports `clean` (`ok — no shape findings`), and every entry under a rule's `waived` says
+   `accepted: true`. A baseline passed as `--waive-file <path>` (lines `<rule-code> <slice-key>`)
+   only silences the CLI count for an estate; it never replaces the bullet. Re-run until each
+   remaining finding has its bullet. **Refuse to move to the slice phase otherwise** (`em state set-phase slice` waits): the
    same kind of exit gate as asserting the generated contract above. Do not accept a finding
    without asking the user for the reason. The gate runs after doc scaffolding, so update or retire
    wired docs for renamed, merged or split slices.

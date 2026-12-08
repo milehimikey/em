@@ -42,6 +42,7 @@ import { runApiCheck, runApiSurface } from "../cli/api.js";
 import { buildApiCheckJson } from "../emit/apiCheckJson.js";
 import { buildApiSurfaceJson } from "../emit/apiSurfaceJson.js";
 import { buildShapeReport, readWaiveFile } from "../cli/shape.js";
+import { acceptFindings, notesConcerning } from "../catalog/acceptedFindings.js";
 import { validateLineage } from "../catalog/lineageValidate.js";
 import { validateFrontmatterCoherence } from "../catalog/frontmatterCoherenceValidate.js";
 import { validateNoteBindings } from "../catalog/noteBindingValidate.js";
@@ -287,7 +288,10 @@ export function createServer(): McpServer {
         "is clean before exporting it. With `shape: true` (GH #282) it returns the " +
         "`em validate <file> --shape --json` document instead: only the advisory shape-family " +
         "lints, per-rule finding arrays with refs (`shapeSchemaVersion`), never a failure; " +
-        "`waiveFile` (a path, only with `shape`) baselines accepted slice keys.",
+        "`waiveFile` (a path, only with `shape`) baselines accepted slice keys. Both documents read " +
+        "the `shape-accepted:` / `accepted:` bullets of `.event-modeling.md` `## Decisions log` beside " +
+        "the model (GH #595): an accepted finding is listed under `accepted` and not counted, and a " +
+        "bullet that does nothing (stale, unknown rule, unparseable) is listed under `acceptedNotes`.",
       inputSchema: {
         file: fileParam,
         shape: z.boolean().default(false).describe("GH #282: return the shape-lint view (`em validate --shape --json`) instead of the full diagnostics"),
@@ -298,11 +302,13 @@ export function createServer(): McpServer {
       const compiled = compileWithValidation(file);
       if ("error" in compiled) return errorResult(compiled.error);
       if (waiveFile && !shape) return errorResult("waiveFile applies only with shape: true");
+      // GH #595: the accepted bullets of the state file beside the model, as `em validate` reads them.
+      const acceptance = acceptFindings(file, compiled.allDiagnostics);
       if (shape) {
-        const report = buildShapeReport(compiled.allDiagnostics, waiveFile ? readWaiveFile(waiveFile) : []);
-        return textResult(buildShapeJson(file, report, compiled.allDiagnostics.filter((d) => d.severity === "error").length));
+        const report = buildShapeReport(compiled.allDiagnostics, waiveFile ? readWaiveFile(waiveFile) : [], acceptance.accepted);
+        return textResult(buildShapeJson(file, report, compiled.allDiagnostics.filter((d) => d.severity === "error").length, acceptance.notes));
       }
-      return textResult(buildValidateJson(file, compiled.allDiagnostics));
+      return textResult(buildValidateJson(file, acceptance.diagnostics, acceptance.accepted, acceptance.notes));
     },
   );
 
@@ -316,7 +322,9 @@ export function createServer(): McpServer {
         "frontmatter usable, status ready-to-implement, no unchecked Open Questions, ratified, " +
         "contract current for a public-touching slice), the " +
         "overall `ready` boolean, `blockedBy` (the diagnostic codes that flipped it — `ready` can be " +
-        "false with every gate true, GH #377) and the scoped diagnostics behind it. Call this before " +
+        "false with every gate true, GH #377) and the scoped diagnostics behind it. A finding accepted " +
+        "by a `shape-accepted:` / `accepted:` bullet in `.event-modeling.md` `## Decisions log` is listed " +
+        "under `accepted` and never gates (GH #595). Call this before " +
         "implementing a slice — never infer readiness yourself from `export_slice`'s content.",
       inputSchema: {
         file: fileParam,
@@ -337,9 +345,10 @@ export function createServer(): McpServer {
       const { model, refs, allDiagnostics, source, diagnostics } = compiled;
       const baseDir = dirname(file);
       const contractInput = { file, source, diagnostics };
-      const { scoped, advisories, ready, blockedBy, result } = computeSliceReadiness(model, refs, baseDir, sliceKey, contractInput, allDiagnostics, { requireRatifiedHash, rosterPath: roster });
+      const acceptance = acceptFindings(file, allDiagnostics); // GH #595
+      const { scoped, advisories, ready, blockedBy, accepted, result } = computeSliceReadiness(model, refs, baseDir, sliceKey, contractInput, acceptance.diagnostics, { requireRatifiedHash, rosterPath: roster }, acceptance.accepted);
       return textResult(
-        buildSliceReadyJson(file, sliceKey, result?.gates ?? null, scoped, ready, result?.continuationOf ?? null, result?.reviewSkipped ?? null, advisories, blockedBy),
+        buildSliceReadyJson(file, sliceKey, result?.gates ?? null, scoped, ready, result?.continuationOf ?? null, result?.reviewSkipped ?? null, advisories, blockedBy, accepted, notesConcerning(acceptance.notes, sliceKey)),
       );
     },
   );
@@ -1324,7 +1333,7 @@ export function createServer(): McpServer {
         "the engagement's slices in dependency levels over model.edges (loops-to excluded), each " +
         "with its --slice-ready verdict, branch impl/<key>, base (always main — every slice PR " +
         "targets main, MIL-280), and any computed hold (not-ready, " +
-        "upstream-outside-engagement-unmerged); level widths vs the parallel ceiling; and `preflight` (GH #239, plus a `shape` kind per shape-family lint firing on the engagement's slices, GH #282 — answered by a `shape-accepted:` bullet in `.event-modeling.md`) — " +
+        "upstream-outside-engagement-unmerged); level widths vs the parallel ceiling; and `preflight` (GH #239, plus a `shape` kind per shape-family lint firing on the engagement's slices, GH #282 — an accepted finding, i.e. one a `shape-accepted:` bullet in `.event-modeling.md` covers, is read and not listed, GH #595) — " +
         "the model-wide gaps the engagement's slices share (repeated-invariant, event-without-tag, shared-trigger, " +
         "doc-model-mismatch), to put to the human in ONE question round before fan-out. Read-only. " +
         "Tool error when the engagement is missing or has a cycle.",
