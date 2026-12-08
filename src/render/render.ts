@@ -18,7 +18,7 @@ import { Graphviz } from "@hpcc-js/wasm-graphviz";
 import { Resvg } from "@resvg/resvg-js";
 import PDFDocument from "pdfkit";
 import SVGtoPDF from "svg-to-pdfkit";
-import { Element, NormalizedModel } from "../model/model.js";
+import { Element, NormalizedModel, sharedCellGroup } from "../model/model.js";
 import { SliceDoc } from "../catalog/sliceDoc.js";
 import { Grid, headerCellId } from "../layout/grid.js";
 import { classifySlicePattern, slicePatternLabel } from "../catalog/classify.js";
@@ -238,8 +238,9 @@ function alternativeRowAnchors(
   const anchors = new Map<string, number>();
   const members = new Map<string, Element[]>();
   for (const el of model.elements) {
-    if (el.alternativeGroup === undefined) continue;
-    const key = `${el.sliceIndex}:${el.alternativeGroup}`;
+    const group = sharedCellGroup(el);
+    if (group === undefined) continue;
+    const key = `${el.sliceIndex}:${group}`;
     const list = members.get(key) ?? [];
     list.push(el);
     members.set(key, list);
@@ -276,16 +277,19 @@ function withOverlays(
     svg,
     new Set([...model.byId.keys(), ...sliceOverlayIds(grid), ...storylineBandIds(grid)]),
   );
-  // GH #278: non-lead alternatives share the lead's box, so they share its rectangle.
+  // GH #278: non-lead alternatives share the lead's box, so they share its rectangle. GH #596:
+  // so do the events of an all-of group (`sharedCellGroup` covers both).
   const leadByGroup = new Map<string, string>();
   for (const el of model.elements) {
-    if (el.alternativeGroup !== undefined && !leadByGroup.has(`${el.sliceIndex}:${el.alternativeGroup}`)) {
-      leadByGroup.set(`${el.sliceIndex}:${el.alternativeGroup}`, el.id);
+    const group = sharedCellGroup(el);
+    if (group !== undefined && !leadByGroup.has(`${el.sliceIndex}:${group}`)) {
+      leadByGroup.set(`${el.sliceIndex}:${group}`, el.id);
     }
   }
   for (const el of model.elements) {
-    if (el.alternativeGroup === undefined) continue;
-    const lead = leadByGroup.get(`${el.sliceIndex}:${el.alternativeGroup}`);
+    const group = sharedCellGroup(el);
+    if (group === undefined) continue;
+    const lead = leadByGroup.get(`${el.sliceIndex}:${group}`);
     const r = lead ? rects.get(lead) : undefined;
     if (lead && lead !== el.id && r) rects.set(el.id, r);
   }

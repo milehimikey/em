@@ -14,8 +14,9 @@ findings without parsing message text. See [cli.md](cli.md#em-export-file).
 
 | Rule | Fix |
 |---|---|
-| Two elements of the same band in one slice (a collision — e.g. two commands, or two `ui`s in the same persona row) | Split them into separate slices — or, when both are `event`s that are two outcomes of one command on one context, write `event A \| B @Context` (or a `oneof { … }` block, [dsl.md](dsl.md#alternative-events--event-a--b-context)) |
+| Two elements of the same band in one slice (a collision — e.g. two commands, or two `ui`s in the same persona row) | Split them into separate slices — or, when both are `event`s that are two outcomes of one command on one context, write `event A \| B @Context` (or a `oneof { … }` block, [dsl.md](dsl.md#alternative-events--event-a--b-context)); when the one command records both, write `event A & B @Context` (or an `allof { … }` block, [dsl.md](dsl.md#all-of-events--event-a--b-context)) |
 | `event A \| B @Context` alternatives in a slice with no command (`alternative-events-no-command`, GH #278) | Add the command whose decision records one of them, in the same slice |
+| `event A & B @Context` all-of events in a slice with no command (`all-of-events-no-command`, GH #596) | Add the command that records every one of them, in the same slice |
 | `view X from "Event"` where no such event exists | Fix the name, or add the missing event |
 | An event feeding a view instance that sits earlier on the timeline | Add `view X again` at the point where the event lands, and move the source there (see [timeline.md](timeline.md)) |
 | A reaction's `from "View"` where no such read model exists | Fix the name, or add the missing view |

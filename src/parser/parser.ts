@@ -14,6 +14,8 @@
 //     command <free text>
 //     view  <free text> [from "Event"[, "Event2" ...]] [resource <Context>]
 //     event <free text>[ | <free text>…] [@Context] [public] [loops-to "View"[ loops-to "View2" ...]]
+//     event <free text> & <free text>[ & …] [@Context] …   # one command records ALL of them (GH #596)
+//     oneof { event … event … }   allof { event … event … }   # block forms, per-event clauses
 //     automation|processor|saga|translation <free text>
 //     translation <free text> [consumes <modelKey>:<event|view>.<slug>[, ...]]
 //     invariant INV-<MNEMONIC>-<n> ["rule"]   # standalone line after a command or event
@@ -99,6 +101,8 @@ export function parse(source: string): ModelNode {
   let storylineIsContinuation = false; // the open block reopens an already-declared storyline
   let oneofStart: number | null = null; // GH #278: index in currentSlice.elements where the open `oneof {` began
   let oneofLine = 0;
+  // GH #596: `allof {` shares the block machinery — which of the two is open.
+  let groupWord: "oneof" | "allof" = "oneof";
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNo = i + 1;
@@ -156,12 +160,13 @@ export function parse(source: string): ModelNode {
         continue;
       }
       if (currentSlice && oneofStart !== null) {
-        closeOneof(currentSlice, oneofStart, oneofLine);
+        closeOneof(currentSlice, oneofStart, oneofLine, groupWord);
         oneofStart = null;
         continue;
       }
       if (currentSlice) {
         expandAlternativeEvents(currentSlice);
+        expandAllOfEvents(currentSlice);
         finishSlice(currentSlice, autoNamed);
         model.slices.push(currentSlice);
         if (currentStoryline) currentStoryline.sliceNames.push(currentSlice.name);
@@ -280,25 +285,45 @@ export function parse(source: string): ModelNode {
         // GH #278: after a closed `oneof { … }` the rule binds to EVERY alternative (one rule set,
         // only the fact differs); inside the block it binds to the alternative above it. An inline
         // `A | B` lead carries it into every clone when the slice closes (expandAlternativeEvents).
+        // GH #596: the same for an all-of group — one decision records all of its events.
         const group =
           oneofStart === null && target.alternativeGroup !== undefined
             ? currentSlice.elements.filter((e) => e.alternativeGroup === target.alternativeGroup)
-            : [target];
+            : oneofStart === null && target.allOfGroup !== undefined
+              ? currentSlice.elements.filter((e) => e.allOfGroup === target.allOfGroup)
+              : [target];
         for (const e of group) (e.invariants ??= []).push(structuredClone(inv));
         continue;
       }
-      if (keyword === "oneof") {
-        if (oneofStart !== null) throw new ParseError("`oneof` blocks do not nest", lineNo);
+      if (keyword === "oneof" || keyword === "allof") {
+        if (oneofStart !== null) {
+          throw new ParseError(
+            keyword === groupWord
+              ? `\`${keyword}\` blocks do not nest`
+              : // GH #596: "one of (A and B) or C" and "A and one of (B or C)" are not modelled.
+                `\`${keyword}\` is not valid inside \`${groupWord}\` — a group is either alternatives (one is recorded) or all-of ` +
+                  "(every one is recorded), never both; if the command has two such outcomes, split the decision into two commands",
+            lineNo,
+          );
+        }
         if (remainder !== "{") {
-          throw new ParseError("`oneof` must be written `oneof {` on its own line, with the alternative `event` lines below", lineNo);
+          throw new ParseError(
+            keyword === "oneof"
+              ? "`oneof` must be written `oneof {` on its own line, with the alternative `event` lines below"
+              : "`allof` must be written `allof {` on its own line, with the `event` lines the command records below",
+            lineNo,
+          );
         }
         oneofStart = currentSlice.elements.length;
         oneofLine = lineNo;
+        groupWord = keyword;
         continue;
       }
       if (oneofStart !== null && keyword !== "event") {
         throw new ParseError(
-          `'${keyword}' is not valid inside a oneof block — it lists alternative \`event\`s of one command (close it with '}')`,
+          groupWord === "oneof"
+            ? `'${keyword}' is not valid inside a oneof block — it lists alternative \`event\`s of one command (close it with '}')`
+            : `'${keyword}' is not valid inside an allof block — it lists the \`event\`s one command records together (close it with '}')`,
           lineNo,
         );
       }
@@ -530,7 +555,7 @@ export function parse(source: string): ModelNode {
   }
 
   if (oneofStart !== null) {
-    throw new ParseError("`oneof` block is missing a closing '}'", oneofLine);
+    throw new ParseError(`\`${groupWord}\` block is missing a closing '}'`, oneofLine);
   }
   if (currentElement) {
     throw new ParseError(
@@ -814,27 +839,77 @@ function expandAlternativeEvents(slice: SliceNode): void {
   slice.elements = out;
 }
 
+/** GH #596: expand each `event A & B @Ctx` lead into one full event per name, exactly as
+ *  `expandAlternativeEvents` does for `|`, tagged with the same `allOfGroup` instead. */
+function expandAllOfEvents(slice: SliceNode): void {
+  if (!slice.elements.some((e) => e.allOfNames)) return;
+  const out: ElementNode[] = [];
+  for (const el of slice.elements) {
+    const names = el.allOfNames;
+    if (!names) {
+      out.push(el);
+      continue;
+    }
+    delete el.allOfNames;
+    el.allOfGroup = el.name;
+    out.push(el);
+    for (const name of names) out.push({ ...structuredClone(el), name, allOfGroup: el.name });
+  }
+  slice.elements = out;
+}
+
 /** GH #278: close a `oneof { event A @Ctx { … } event B @Ctx { … } }` block — its elements are the
- *  alternatives: each keeps its own clauses and fields, all must share one context. */
-function closeOneof(slice: SliceNode, start: number, openLine: number): void {
+ *  alternatives: each keeps its own clauses and fields, all must share one context. GH #596: an
+ *  `allof { … }` block closes the same way; its events are all recorded by the one command. */
+function closeOneof(slice: SliceNode, start: number, openLine: number, word: "oneof" | "allof"): void {
   const alts = slice.elements.slice(start);
   if (alts.length < 2) {
-    throw new ParseError("a `oneof` block needs at least two alternative `event`s", openLine);
+    throw new ParseError(
+      word === "oneof" ? "a `oneof` block needs at least two alternative `event`s" : "an `allof` block needs at least two `event`s",
+      openLine,
+    );
   }
   for (const a of alts) {
     if (a.alternativeNames) {
-      throw new ParseError("`event A | B` is the inline form — inside `oneof { … }` write one `event` per line", a.line);
+      throw new ParseError(
+        word === "oneof"
+          ? "`event A | B` is the inline form — inside `oneof { … }` write one `event` per line"
+          : "`event A | B` (alternatives) is not valid inside `allof { … }` — a group is either alternatives or all-of, never both",
+        a.line,
+      );
+    }
+    if (a.allOfNames) {
+      throw new ParseError(
+        word === "allof"
+          ? "`event A & B` is the inline form — inside `allof { … }` write one `event` per line"
+          : "`event A & B` (all-of) is not valid inside `oneof { … }` — a group is either alternatives or all-of, never both",
+        a.line,
+      );
     }
   }
   const ctx = alts[0].context ?? "";
   for (const a of alts) {
     if ((a.context ?? "") !== ctx) {
+      const where = `("${a.name}" is on @${a.context ?? "(default)"}, "${alts[0].name}" on @${alts[0].context ?? "(default)"})`;
       throw new ParseError(
-        `alternatives share one context ("${a.name}" is on @${a.context ?? "(default)"}, "${alts[0].name}" on @${alts[0].context ?? "(default)"}) — ` +
-          "for outcomes on different contexts use separate `event` lines (a fan, docs/timeline.md Law 1)",
+        word === "oneof"
+          ? `alternatives share one context ${where} — ` +
+            "for outcomes on different contexts use separate `event` lines (a fan, docs/timeline.md Law 1)"
+          : `the events of an \`allof\` block share one context ${where} — events on different contexts need no group: ` +
+            "write them as separate `event` lines (a fan, docs/timeline.md Law 1)",
         a.line,
       );
     }
+  }
+  if (word === "allof") {
+    const seen = new Set<string>();
+    for (const a of alts) {
+      const k = a.name.trim().toLowerCase().replace(/\s+/g, " ");
+      if (seen.has(k)) throw new ParseError(`an \`allof\` block lists "${a.name}" twice — one command records an event once`, a.line);
+      seen.add(k);
+    }
+    for (const a of alts) a.allOfGroup = alts[0].name;
+    return;
   }
   for (const a of alts) a.alternativeGroup = alts[0].name;
 }
@@ -852,6 +927,44 @@ function parseElement(
     "alternatives share one context — write `event A | B @Context`; for outcomes on different contexts use " +
     "separate `event` lines (a fan, docs/timeline.md Law 1)";
   if (kind === "event" && (node.context ?? "").includes("|")) throw new ParseError(SHARED_CTX, line);
+  // GH #596: `event A & B @Ctx` — one command records every one of them, on one context. Like
+  // `|`, `&` is never part of an unquoted event name (from 1.25.0); a quoted name keeps it.
+  const ALLOF_CTX =
+    "the events of an all-of line share one context — write `event A & B @Context`; events on different contexts " +
+    "need no `&`: write them as separate `event` lines (a fan, docs/timeline.md Law 1)";
+  const QUOTE_AMP = 'to keep a literal `&` in one event\'s name, quote the name (`event "Terms & Conditions Accepted"`)';
+  // `event A @X & B @Y`: the trailing-tag match took everything after the first `@` as the context.
+  if (kind === "event" && /&.*\s@\S/.test(node.context ?? "")) throw new ParseError(ALLOF_CTX, line);
+  if (kind === "event" && indexOfUnquoted(rest, "&") >= 0) {
+    if (indexOfUnquoted(rest, "|") >= 0) {
+      throw new ParseError(
+        "`|` and `&` cannot be mixed on one `event` line — a group is either alternatives (`A | B`, one is recorded) or " +
+          `all-of (\`A & B\`, every one is recorded); ${QUOTE_AMP}`,
+        line,
+      );
+    }
+    const names: string[] = [];
+    let tail = rest;
+    for (;;) {
+      const at = indexOfUnquoted(tail, "&");
+      names.push(unquote(at < 0 ? tail : tail.slice(0, at)));
+      if (at < 0) break;
+      tail = tail.slice(at + 1);
+    }
+    if (rest.split("&").slice(0, -1).some((part) => /(^|\s)@\S/.test(part))) throw new ParseError(ALLOF_CTX, line);
+    if (names.some((n) => !n)) {
+      throw new ParseError(`an all-of line needs an event name on both sides of every '&' — ${QUOTE_AMP}`, line);
+    }
+    const seen = new Set<string>();
+    for (const n of names) {
+      const k = n.trim().toLowerCase().replace(/\s+/g, " ");
+      if (seen.has(k)) throw new ParseError(`an all-of line lists "${n}" twice — one command records an event once`, line);
+      seen.add(k);
+    }
+    node.name = names[0];
+    node.allOfNames = names.slice(1);
+    return node;
+  }
   if (kind === "event" && indexOfUnquoted(rest, "|") >= 0) {
     const names: string[] = [];
     let tail = rest;

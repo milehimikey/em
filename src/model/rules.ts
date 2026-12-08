@@ -129,6 +129,12 @@ export const RULES = {
     fix: "Add the command whose decision records one of the alternatives, in the same slice.",
     usageCategory: "alternative events without command",
   },
+  "all-of-events-no-command": {
+    severity: "error",
+    title: "All-of events without a command",
+    fix: "Add the command that records every event of the `&` / `allof` group, in the same slice.",
+    usageCategory: "all-of events without command",
+  },
   "ui-shares-slice-with-automation": {
     severity: "warning",
     title: "`ui` shares slice with a reaction",

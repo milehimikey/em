@@ -103,6 +103,14 @@ export interface ElementNode {
   /** Alternative events (GH #278): the lead alternative's name, shared by every alternative of
    *  one `event A | B @Ctx` line — one command, one of several facts. */
   alternativeGroup?: string;
+  /** `event A & B @Ctx` (GH #596), parse-time only: the names after the first event of an
+   *  all-of line, until the slice closes and the parser expands them into sibling events. Never
+   *  present in a finished AST. */
+  allOfNames?: string[];
+  /** All-of events (GH #596): the lead event's name, shared by every event of one
+   *  `event A & B @Ctx` line or `allof { … }` block — one command records every one of them.
+   *  Never set together with `alternativeGroup`. */
+  allOfGroup?: string;
   /** @Persona tag — only meaningful for `ui`. */
   persona?: string;
   /** @Context tag — only meaningful for `event`. */

@@ -118,6 +118,10 @@ export interface Element {
   /** event-only (GH #278): shared by every alternative of one `event A | B @Ctx` line — the id
    *  of the group's first alternative. The alternatives share one event-lane cell. */
   alternativeGroup?: string;
+  /** event-only (GH #596): shared by every event of one `event A & B @Ctx` line or
+   *  `allof { … }` block — the id of the group's first event. One command records ALL of them;
+   *  they share one event-lane cell. Never set together with `alternativeGroup`. */
+  allOfGroup?: string;
   /** GH #287: for a view in a synthesized continuation column, the id of the one `ui` in that
    *  column that displays it (edges wire only to it). Absent everywhere else. */
   consumerId?: string;
@@ -265,8 +269,10 @@ export function collectModelInvariants(model: NormalizedModel): ModelInvariant[]
   const seenInGroup = new Set<string>();
   for (const element of model.elements) {
     for (const inv of element.invariants ?? []) {
-      if (element.alternativeGroup !== undefined) {
-        const k = `${element.sliceIndex}|${element.alternativeGroup}|${inv.id}`;
+      // GH #596: the same for the events of an all-of group.
+      const group = sharedCellGroup(element);
+      if (group !== undefined) {
+        const k = `${element.sliceIndex}|${group}|${inv.id}`;
         if (seenInGroup.has(k)) continue;
         seenInGroup.add(k);
       }
@@ -274,6 +280,20 @@ export function collectModelInvariants(model: NormalizedModel): ModelInvariant[]
     }
   }
   return out;
+}
+
+/** The group an event shares its event-lane cell with, or `undefined` for an element with a
+ *  cell of its own: an alternatives group (GH #278, one of them is recorded) or an all-of group
+ *  (GH #596, every one of them is recorded). The value is the id of the group's first event, so
+ *  it is unique to one group; an event is never in both. Layout and drawing treat the two
+ *  alike — only the joining word differs (`sharedCellJoin`). */
+export function sharedCellGroup(el: Element): string | undefined {
+  return el.alternativeGroup ?? el.allOfGroup;
+}
+
+/** The word drawn between the events of a shared cell: "or" for alternatives, "and" for all-of. */
+export function sharedCellJoin(el: Element): "or" | "and" {
+  return el.allOfGroup !== undefined ? "and" : "or";
 }
 
 export function normalizeName(name: string): string {
@@ -387,6 +407,11 @@ export function normalize(ast: ModelNode): NormalizedModel {
         const gk = `${sliceIndex}:${el.alternativeGroup}`;
         element.alternativeGroup = altLead.get(gk) ?? element.id;
         altLead.set(gk, element.alternativeGroup);
+      }
+      if (el.allOfGroup !== undefined) {
+        const gk = `${sliceIndex}:&:${el.allOfGroup}`;
+        element.allOfGroup = altLead.get(gk) ?? element.id;
+        altLead.set(gk, element.allOfGroup);
       }
 
       if (el.kind === "ui") {

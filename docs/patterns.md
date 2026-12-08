@@ -115,6 +115,11 @@ another command elsewhere, write it bare so it inherits the first declaration (s
 "Payment Failed" slice is the anti-pattern; 1.18.0 adds the lint `automation-split-by-outcome`,
 which flags the Automation form of it. See also [storyline.md](storyline.md).
 
+When one command records several facts on the **same** context and all of them happen (starting a
+timer stops the running one and starts the new one), write an all-of group: `event A & B @Ctx` or
+`allof { event A @Ctx { ... } event B @Ctx { ... } }`. The events share one cell, drawn stacked and
+joined by *and* (since 1.25.0, see [dsl.md](dsl.md#all-of-events--event-a--b-context)).
+
 ## State View
 
 Past events are projected into a read model that a screen displays. Read-only; nothing

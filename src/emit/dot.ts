@@ -11,8 +11,8 @@
 // it has full control over straight within-slice lines and curved cross-slice
 // lines instead of fighting Graphviz's global edge router.
 
-import { Element, NormalizedModel } from "../model/model.js";
-import { Grid, alternativesOf, headerCellId, nodeIdAt, placeholderId } from "../layout/grid.js";
+import { Element, NormalizedModel, sharedCellJoin } from "../model/model.js";
+import { Grid, sharedCellOf, headerCellId, nodeIdAt, placeholderId } from "../layout/grid.js";
 import { styleFor, storylineStyle } from "./theme.js";
 import { storylineIndexOfSlice } from "../model/storylines.js";
 
@@ -77,7 +77,7 @@ export function emitDot(model: NormalizedModel, grid: Grid): string {
         L.push("  " + headerCell(c, grid.sliceNames[c]));
       } else {
         const el = grid.cells[r][c];
-        L.push("  " + (el ? elementCell(el, rowHeight, alternativesOf(model, el)) : emptyCell(r, c, rowHeight)));
+        L.push("  " + (el ? elementCell(el, rowHeight, sharedCellOf(model, el)) : emptyCell(r, c, rowHeight)));
       }
     }
   });
@@ -127,25 +127,28 @@ function rowBoxHeight(model: NormalizedModel, grid: Grid, r: number): number {
   for (let c = 0; c < grid.cols; c++) {
     const el = grid.cells[r][c];
     if (el && !(el.fields && el.fields.length > 0)) {
-      max = Math.max(max, naturalBoxHeight(boxText(alternativesOf(model, el))));
+      max = Math.max(max, naturalBoxHeight(boxText(sharedCellOf(model, el))));
     }
   }
   return max;
 }
 
-/** The text of a box that lists alternatives (GH #278): the names joined by an "or" line. */
+/** The text of a box that lists alternatives (GH #278) or an all-of group (GH #596): the names
+ *  joined by an "or" / "and" line. */
 function boxText(alts: Element[]): string {
-  return alts.map((a) => a.name).join("\nor\n");
+  return alts.map((a) => a.name).join(`\n${sharedCellJoin(alts[0])}\n`);
 }
 
 function elementCell(el: Element, rowHeight: number, alts: Element[]): string {
   const s = styleFor(el.kind);
   const shape = el.kind === "ui" ? `"filled"` : `"filled,rounded"`;
   if (alts.length > 1) {
-    // One box listing every alternative, each with its own field table, between "or" markers.
+    // One box listing every alternative, each with its own field table, between "or" markers —
+    // or every event of an all-of group (GH #596), between "and" markers.
+    const join = sharedCellJoin(el);
     const rows: string[] = [];
     alts.forEach((a, i) => {
-      if (i > 0) rows.push(`<TR><TD><FONT POINT-SIZE="9" COLOR="#5F6368"><I>or</I></FONT></TD></TR>`);
+      if (i > 0) rows.push(`<TR><TD><FONT POINT-SIZE="9" COLOR="#5F6368"><I>${join}</I></FONT></TD></TR>`);
       rows.push(`<TR><TD><B>${esc(a.name)}</B></TD></TR>`);
       for (const f of a.fields ?? []) {
         const ftype = f.type ? ` : <FONT COLOR="#5F6368">${esc(f.type)}</FONT>` : "";

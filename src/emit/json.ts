@@ -257,6 +257,12 @@ export const GENERATOR_VERSION: string = JSON.parse(
 //    written, `null` on a view without one and on every other kind. The resolved resource of a
 //    command or view (clause or default) is `em api surface`'s to report, not the export's.
 //    Both always present.
+//  - GH #596: every element gains `allOfGroup: string | null` — for the events of one
+//    `event A & B @Ctx` line or one `allof { … }` block, the ref of the group's first event
+//    (shared by all of them, so a consumer groups by equal value); `null` on every other
+//    element. The slice's command records EVERY event of the group, where `alternativeGroup`
+//    says it records one; an event never carries both. `model.edges` is unchanged (command →
+//    each event, as for any two events of one command). Always present.
 // Additive-only.
 export const SCHEMA_VERSION = "1.24";
 
@@ -326,6 +332,11 @@ export interface ElementExport {
    *  `event A | B @Ctx` line or `oneof { … }` block this event belongs to — identical on every alternative; `null` on
    *  any other element. */
   alternativeGroup: string | null;
+  /** All-of events (GH #596, schema 1.24): the ref of the first event of the `event A & B @Ctx`
+   *  line or `allof { … }` block this event belongs to — identical on every event of the group,
+   *  all of which the slice's command records; `null` on any other element. Never set together
+   *  with `alternativeGroup`. */
+  allOfGroup: string | null;
   /** `loops-to "View"` clause(s) (MIL-199, schema 1.11) — event only, `null` on every other
    *  kind and on an event with none. Same shape as `from`: each target's declared `name` plus
    *  its resolved `ref` (the earlier `view` instance it re-feeds). `ref` is `null` only when
@@ -799,6 +810,8 @@ export function buildExportDoc(
             ? refOf(el.logicalId)
             : null,
         alternativeGroup: el.alternativeGroup !== undefined ? refOf(el.alternativeGroup) : null,
+        // GH #596, schema 1.24 — see SCHEMA_VERSION's own doc comment.
+        allOfGroup: el.allOfGroup !== undefined ? refOf(el.allOfGroup) : null,
         loopsTo: loopsToOf(el),
         consumes: el.consumes && el.consumes.length > 0 ? [...el.consumes] : null,
         invariants:

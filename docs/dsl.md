@@ -72,7 +72,7 @@ same element kind.
 | `ui` | persona rows | screen / interface | `@Persona` | `note`, `issue`, `divergence`, `{ fields }` |
 | `command` | API | state-changing request (imperative name) | — | `note`, `issue`, `divergence`, `{ fields }` |
 | `view` | API | read model / projection | — | `from`, `again`, `public`, `resource`, `note`, `issue`, `divergence`, `{ fields }` |
-| `event` | context rows | recorded fact (past-tense name); `A \| B` lists alternatives | `@Context` | `note`, `issue`, `divergence`, `public`, `loops-to`, `{ fields }` |
+| `event` | context rows | recorded fact (past-tense name); `A \| B` lists alternatives, `A & B` events recorded together | `@Context` | `note`, `issue`, `divergence`, `public`, `loops-to`, `{ fields }` |
 | `processor` / `automation` / `saga` / `translation` | automation | system reaction / boundary adapter | — | `from`, `note`, `issue`, `divergence`, `{ fields }` |
 
 ### Swimlane bands, top to bottom
@@ -154,6 +154,76 @@ Rules for both forms:
 - In the render the alternatives are one box; an arrow into a later read model leaves it at the row of the
   alternative that feeds it (the box's right edge), so a view fed by both alternatives takes two arrows. When
   that direct curve would cross an unrelated box, the arrow falls back to leaving the shared box as a whole.
+
+### All-of events — `event A & B @Context`
+
+One command may record **several facts on one context, all of them** (since 1.25.0, GH #596). Starting a
+timer stops the timer that is already running and starts the new one, in one transaction: both events are
+recorded, neither is an alternative. Write them as one all-of group instead of inventing a second command.
+There are two forms, the same two as alternatives.
+
+**Inline shorthand — identical payloads.** One `event` line, names separated by `&`; the line's `@Context`,
+clauses and `{ fields }` are copied to every event:
+
+```em
+slice "Start Timer" {
+  ui Sheet @Maker
+  command Start Timer { name: String }
+  event Timer Stopped & Timer Started @Time { name: String }
+}
+```
+
+**Block form — each event keeps its own payload and clauses.**
+
+```em
+slice "Start Timer" {
+  ui Sheet @Maker
+  command Start Timer { name: String }
+  allof {
+    event Timer Stopped @Time { stoppedAt: DateTime }
+    event Timer Started @Time public { name: String }
+  }
+  invariant INV-TMR-1 "at most one timer runs at a time"
+}
+```
+
+Rules for both forms:
+
+- The command records **every** event of the group. Events of one command on **different** contexts need
+  no group: they are separate `event` lines in separate lanes (a fan, [timeline.md](timeline.md) Law 1),
+  as before. `&` and `allof` are for events that share a lane.
+- **All events of the group share one context**, so they share one lane cell. `event A @Alpha & B @Beta`
+  and an `allof` block whose events name different contexts are parse errors.
+- Two events, or more: `event A & B & C @Ctx` and an `allof` block of three are fine. Listing the same
+  event twice in one group is a parse error.
+- **`|` and `&` cannot be mixed on one line**, and `oneof` and `allof` do not nest in each other or in
+  themselves; an inline `A | B` line inside `allof`, or `A & B` inside `oneof`, is refused too. A group is
+  either alternatives or all-of. A slice may hold one group of each kind on different contexts.
+- **An unquoted event name cannot contain `&`** from 1.25.0 on: `event Terms & Conditions Accepted` now
+  declares two events. Quote the name to keep the character: `event "Terms & Conditions Accepted"`. Only
+  `event` lines are affected; `ui`, `command`, `view` and reaction names, and a context's own name
+  (`@Sales & Marketing`), keep an unquoted `&`. When a `from`, or an `arrow`, names the old one-event name
+  and the model has an all-of line with exactly those parts, `em validate` says so on the unresolved-name
+  error and prints the quoted form.
+- Each event is a **full event**: `from`, `again`, `loops-to`, `arrow`, tags, `public` and `note` reference
+  it by its own name. In the block form a standalone `tag` line applies to the event above it.
+- A standalone `invariant` line after an all-of line or a closed `allof { … }` binds to **every** event of
+  the group and is declared once. Inside an `allof` it binds to the event above it.
+- The events **share one cell** in the context's event lane — no `grid-collision`. `em render` draws them as
+  one box, the names stacked and separated by an *and* line, with one arrow from the command, in the full
+  render and in `--slice` and `--storyline` diagrams (SVG, PNG, PDF). Each event's outgoing arrows leave
+  the box from its own row, exactly as for alternatives. A third event on the same context outside the
+  group still collides.
+- `model.edges` is unchanged: the command has an edge to each event. `em export` marks them with
+  `allOfGroup` (schema `1.24`); `alternativeGroup` stays `null` on them.
+- `em slice sync` writes **one** event region headed `**Records all of:**` with an `**Event:**` marker and
+  field table per event; `em slice new --wire` seeds one happy-path scenario whose Then names every event.
+- A slice with an all-of group but no `command` is the error `all-of-events-no-command`.
+- Every rule that looks at "the events a command records" treats the group as what it is, several recorded
+  events: a scenario's Then may name any of them, each must be read by a view (or be `public`) like any
+  other event, and `em upgrade`'s `collapse-alternative-events` never merges such a slice.
+- **Shared repeats (#279):** when one event of the group is also recorded by another command elsewhere,
+  use the block form and write that event bare so it inherits the first declaration's fields.
 
 ## Wiring data flow
 

@@ -439,6 +439,33 @@ slice "Payment Status" {
   });
 });
 
+describe("all-of field groups (GH #596)", () => {
+  const ALL_OF_MODEL = `model "Timers"
+persona User
+context Time
+slice "Start Timer" {
+  ui Sheet @User
+  command Start Timer { name: string }
+  allof {
+    event Timer Stopped @Time { stoppedAt: datetime }
+    event Timer Started @Time { name: string }
+  }
+}
+slice "Running Timer" {
+  view Running Timer from "Timer Started", "Timer Stopped"
+  ui Status @User
+}
+`;
+
+  it("an `allof` slice exports one group per event, each with only its own rows", () => {
+    const { model, refs, diagnostics } = compile(ALL_OF_MODEL);
+    const doc = JSON.parse(buildDocJsonExport(model, refs, diagnostics, ALL_OF_MODEL, path).text);
+    const eventGroups = sliceByKey(doc, "start-timer").fields.filter((g: any) => g.kind === "event");
+    expect(eventGroups.map((g: any) => g.element)).toEqual(["Timer Stopped", "Timer Started"]);
+    expect(eventGroups.map((g: any) => g.fields.map((f: any) => f.name))).toEqual([["stoppedAt"], ["name"]]);
+  });
+});
+
 describe("soft-wrapped bullets (round 2 item 4): continuation lines join the item", () => {
   // Wrapped bullets copied from the real examples the critic demonstrated on:
   // examples/order-fulfillment/slices/capture-payment.md (Open Questions) and checkout.md

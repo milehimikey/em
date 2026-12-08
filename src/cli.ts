@@ -952,6 +952,7 @@ slice
     // without one they carry the template's placeholders until `em slice sync` fills them.
     let regions: GeneratedRegion[] | undefined;
     let alternatives: string[] = [];
+    let allOf: string[] = [];
     if (opts.wire) {
       const { model, refs, diagnostics, source } = compileFile(opts.wire);
       printDiagnostics(diagnostics);
@@ -981,12 +982,13 @@ slice
       regions = buildSliceRegions(model, [refs.sliceKeys.indexOf(key)]);
       const sliceEvents = model.slices[refs.sliceKeys.indexOf(key)].elements.filter((e) => e.kind === "event");
       alternatives = sliceEvents.filter((e) => e.alternativeGroup !== undefined).map((e) => e.name);
+      allOf = sliceEvents.filter((e) => e.allOfGroup !== undefined).map((e) => e.name);
     }
 
     mkdirSync(dir, { recursive: true });
     const content = opts.stub
       ? buildStubDocContent(name, opts.pattern, opts.swimlane)
-      : buildSliceDocContent(name, key, opts.pattern, opts.swimlane, regions, alternatives);
+      : buildSliceDocContent(name, key, opts.pattern, opts.swimlane, regions, alternatives, allOf);
     writeFileSync(path, content);
     console.log(`wrote ${path}`);
 

@@ -394,7 +394,7 @@ enum Name { member, ... }           # closed named value set, reusable from any 
 | `ui` | persona | screen / interface | `@Persona` | `note`, `issue`, `divergence`, `{ fields }` |
 | `command` | API | state-changing request | — | `note`, `issue`, `divergence`, `renamed from`, `{ fields }`, standalone `invariant` line |
 | `view` | API | read model / projection | — | `from "Event"…`, `resource`, `note`, `issue`, `divergence`, `public`, `{ fields }` |
-| `event` | context | recorded fact (past tense); `event A \| B @Context` = alternative outcomes of ONE command, one slice, one shared cell | `@Context` | `note`, `issue`, `divergence`, `public`, `tag`, `renamed from`, `loops-to`, field-level `assigned`, `{ fields }`, standalone `invariant` line |
+| `event` | context | recorded fact (past tense); `event A \| B @Context` = alternative outcomes of ONE command, one slice, one shared cell; `event A & B @Context` = events ONE command records together, one shared cell (quote a name that contains `&`) | `@Context` | `note`, `issue`, `divergence`, `public`, `tag`, `renamed from`, `loops-to`, field-level `assigned`, `{ fields }`, standalone `invariant` line |
 | `processor` / `automation` / `saga` / `translation` | automation | system reaction / adapter | — | `from "…"`, `note`, `issue`, `divergence`, `{ fields }`; `translation` only: `consumes` |
 
 ### Clauses
@@ -915,6 +915,12 @@ it to the slice that displays the read model, or drop it.
    alternative is a full event, and a standalone `invariant` after them binds to all.
    Alternatives with no command in the slice are an error (`alternative-events-no-command`), and the same
    command repeated across slices warns (`command-repeated-across-slices`).
+   Two events on one context that one command records TOGETHER are not a split either (GH #596): write
+   `event A & B @Context` (identical payloads) or `allof { event A @Context { … }  event B @Context { … } }`
+   — one shared cell, drawn stacked and joined by "and"; two or more events, one context. `|` and `&`
+   never mix on one line, `oneof`/`allof` do not nest, and an unquoted event name cannot contain `&`
+   (quote it: `event "Terms & Conditions Accepted"`). An all-of group with no command in the slice is an
+   error (`all-of-events-no-command`).
 2. **Unknown event source** — `view X from "Event"` where the event doesn't exist anywhere.
 3. **Unknown read-model source** — `processor X from "View"` where the view doesn't exist.
 4. **Arrow endpoint mismatch** — `arrow A -> B` where A or B matches no element name.
@@ -1014,6 +1020,7 @@ not the prose above has caught up yet. `--slice-ready <key>`-only codes are excl
 |---|---|---|---|
 | `again-batches-writes` | warning | Continuation batches several writes | Place the primary view straight after each write (one `again` instance per write, naming only that write's event); keep a batch continuation for secondary views only (docs/storyline.md). |
 | `again-restates-sources` | warning | Continuation restates sources an earlier instance already read | Name only the events that changed the view since the previous instance on the `again` line; the view's field sources are the union across instances, so nothing is lost (docs/dsl.md#view--again). |
+| `all-of-events-no-command` | error | All-of events without a command | Add the command that records every event of the `&` / `allof` group, in the same slice. |
 | `alternative-events-no-command` | error | Alternative events without a command | Add the command whose decision records one of the alternatives, in the same slice. |
 | `api-resource-name-collision` | error | Resource interface name collides | Rename the context or the declaration it collides with: `api per-resource` names each interface after its context, and `Events` is taken. |
 | `api-resource-unresolved` | error | Public command or view has no resource | Add `resource <Context>` to the view, or record an event in the command's slice; `api per-resource` needs a context to choose the interface. |
