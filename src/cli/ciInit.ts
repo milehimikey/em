@@ -29,7 +29,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { findRosterAbove } from "../roster/roster.js";
 import { parseManifest } from "../system/manifest.js";
 import { pluginInstallCommands } from "./pluginPin.js";
-import { CI_REPOS_DIR, RepoCheckout, repoCheckoutSteps } from "./ciCheckouts.js";
+import { CI_REPOS_DIR, ciModelDirFor, modelRepoCheckoutStep, RepoCheckout, repoCheckoutSteps } from "./ciCheckouts.js";
 import { REPOS_LOCAL_FILE } from "../system/repoResolver.js";
 import { applyMarker, markerPair, markerRegex } from "../util/markers.js";
 
@@ -757,6 +757,129 @@ export function buildConformWorkflowFileMulti(arg: string, models: CiModel[], em
   return `${conformWorkflowHeader(arg, emVersion)}${start}\n${conformManagedBodyMulti(models, emVersion, usePlugin, repos)}\n${end}\n`;
 }
 
+// ---- em-bindings.yml (GH #615): the workflow of ONE code repository ----
+//
+// Written into a code repository by `em ci init <model or system> --for-repo <id>`, run in the
+// model's repository. Unlike the two files above it carries no em version at all: there is one
+// em pin for a system and it is the model repository's `.em-version` (GH #546), so the job reads
+// that file at run time and installs exactly that version. A block that names no version does
+// not go stale when em is upgraded, which is why `em upgrade` has no step for this file.
+
+export const BINDINGS_WORKFLOW_MARKER = "em-bindings";
+const BINDINGS_WORKFLOW_RELPATH = join(".github", "workflows", "em-bindings.yml");
+
+export function bindingsWorkflowPath(repoRoot: string): string {
+  return join(repoRoot, BINDINGS_WORKFLOW_RELPATH);
+}
+
+export interface CodeRepoWorkflow {
+  /** The code repository's id under `repos:` in the model's `system.yaml`. */
+  repoId: string;
+  /** The remote of the MODEL's repository (its `origin`, or `--model-remote`). */
+  modelRemote: string;
+  /** Each model with code in this repository: its path relative to the model repository's
+   *  root, posix. Already through `findUnsafeCiInitArg`. */
+  models: readonly string[];
+  /** The roots the code map places this repository's elements under (`pull_request.paths`);
+   *  `null` for the whole repository. Header only: the `on:` block is the repository's. */
+  roots: readonly string[] | null;
+}
+
+/** The managed block: one job. Layout on the runner - this repository in `<repo id>/`, the
+ *  model's repository beside it in `em-model/` - so every path the job names is workspace
+ *  relative and neither checkout is inside the other.
+ *
+ *  The pin is read by the shell, not by a bootstrap `npx @milehimikey/em`: with no version on
+ *  the command line npx runs the latest em, which then re-runs the pinned one, and with no
+ *  `.em-version` it would simply run the latest. Here a missing pin stops the job. The lookup is
+ *  the one em does (`findModelRepoPin`): the nearest `.em-version` at or above the model, inside
+ *  its repository. */
+export function bindingsManagedBody(w: CodeRepoWorkflow): string {
+  const modelDir = ciModelDirFor(w.repoId);
+  return `  em-bindings:
+    name: "em conform bindings check (${w.repoId})"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out this repository as ${w.repoId}
+        uses: actions/checkout@v4
+        with:
+          path: ${w.repoId}
+${modelRepoCheckoutStep(w.modelRemote, modelDir)}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check this repository's bindings at the em version the model pins
+        # No em version is written in this file. Each model is checked by the em its repository
+        # pins in .em-version; with no pin the job fails, it does not run the latest em.
+        # --only-repo leaves out the bindings in other repositories, which are not checked out.
+        run: |
+          status=0
+          models=(${w.models.map((m) => `"${modelDir}/${m}"`).join(" ")})
+          for model in "\${models[@]}"; do
+            if [ ! -f "$model" ]; then
+              echo "::error::no model at $model - is the model's repository checked out at ${modelDir}?"
+              exit 1
+            fi
+            dir=$(dirname "$model")
+            pin=""
+            while [ -z "$pin" ]; do
+              if [ -f "$dir/.em-version" ] && [ -n "$(tr -d '[:space:]' < "$dir/.em-version")" ]; then
+                pin="$dir/.em-version"
+              elif [ "$dir" = "${modelDir}" ]; then
+                break
+              else
+                dir=$(dirname "$dir")
+              fi
+            done
+            if [ -z "$pin" ]; then
+              echo "::error::the model's repository pins no em version: there is no .em-version at or above $model. Commit one in the model's repository (docs/ci.md#a-code-repository-run-em-at-the-models-pin). This job does not run the latest em instead."
+              exit 1
+            fi
+            version=$(tr -d '[:space:]' < "$pin")
+            if ! printf '%s' "$version" | grep -Eq '^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              echo "::error::$pin does not hold an em version: '$version'"
+              exit 1
+            fi
+            echo "::group::em $version: conform bindings check $model"
+            npx -y "@milehimikey/em@$version" conform bindings check "$model" --repo "${w.repoId}=${w.repoId}" --only-repo "${w.repoId}" --exit-code || status=1
+            echo "::endgroup::"
+          done
+          exit $status`;
+}
+
+function bindingsWorkflowHeader(arg: string, w: CodeRepoWorkflow, emVersion: string): string {
+  const paths =
+    w.roots === null
+      ? "  pull_request:\n"
+      : `  pull_request:\n    paths:\n${[...w.roots.map((r) => `${r}/**`), ".github/workflows/em-bindings.yml"].map((p) => `      - ${JSON.stringify(p)}`).join("\n")}\n`;
+  return `# Generated once by \`em ci init ${arg} --for-repo ${w.repoId}\` (em ${emVersion}), run in the model's
+# repository - docs/ci.md#a-code-repository-run-em-at-the-models-pin
+#
+# This file is yours from here: edit it, add jobs. The job between the
+# GENERATED:${BINDINGS_WORKFLOW_MARKER} markers below is what a later run of that command refreshes in place - add
+# your own jobs above or below the markers, at the same indent under \`jobs:\`, and they survive.
+# The \`on:\` block is written once${w.roots === null ? "" : ", from the roots the model's code map places this repository's code\n# under"}; change it as you need.
+#
+# No em version is written here, and none should be: the job runs em at the version the
+# model's repository pins in .em-version. \`em repos check\` reports a version fixed in this
+# repository as a second pin.
+name: em bindings
+
+on:
+${paths}  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+`;
+}
+
+export function buildBindingsWorkflowFile(arg: string, w: CodeRepoWorkflow, emVersion: string): string {
+  const { start, end } = markerPair(BINDINGS_WORKFLOW_MARKER, "hash");
+  return `${bindingsWorkflowHeader(arg, w, emVersion)}${start}\n${bindingsManagedBody(w)}\n${end}\n`;
+}
+
 // ---- Install/check plumbing, one file at a time ----
 
 export type CiFileStatus =
@@ -793,6 +916,11 @@ function dedupe(values: string[]): string[] {
  * refusing on a guess.
  */
 export function managedBlockModels(markerName: string, blockBody: string): string[] {
+  // GH #615: em-bindings.yml names its models on the job's one `models=("<dir>/<path>" …)` line.
+  if (markerName === BINDINGS_WORKFLOW_MARKER) {
+    const m = /^\s*models=\((.+)\)$/m.exec(blockBody);
+    return m ? dedupe([...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1].split("/").slice(1).join("/"))) : [];
+  }
   if (markerName === CONFORM_WORKFLOW_MARKER) {
     const lines = blockBody.split("\n");
     const at = lines.findIndex((l) => /^\s*matrix:\s*$/.test(l));

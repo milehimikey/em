@@ -140,9 +140,12 @@ model's repository and merge it. That PR is where step 3's gates run for the sli
 
 **What does not run on the agent's PR.** In a code repository with no model there is nothing for
 `em validate` or `em api check` to read, so step 3's first two gates do not apply there. The
-agent's PR is gated by that repository's own build and tests. Wiring a code repository's CI to
-check out the model's repository and run the bindings check for its units is not part of this
-release.
+agent's PR is gated by that repository's own build and tests. Since 1.25.0 a code repository
+can also run the bindings check for the bindings that already point into it:
+`em ci init <model> --for-repo <id>` generates that workflow
+([ci.md](ci.md#a-code-repository-run-em-at-the-models-pin)). It catches a pull request that
+breaks a binding of a slice already built. The bindings of the slice being built are written at
+its closing step, so they are checked there.
 
 ## Why conform is the only spec-fidelity check here
 

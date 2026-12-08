@@ -414,37 +414,114 @@ most usefully the bindings check for the bindings that point into it. **There is
 a system, and it is the model repository's `.em-version`.** A code repository does not carry a
 version of its own.
 
-`em` makes that work without configuration: a command that names a model file runs at the
-version the **model's** repository pins, whatever directory it is started from. So a code
-repository's job checks the model's repository out beside its own and names no version:
+Since 1.25.0 (GH #615) `em ci init` generates that workflow. Run it **in the model's
+repository**, once per code repository, naming the repository by its id under `repos:`:
+
+```bash
+cd storefront-model
+em ci init checkout/checkout.em --for-repo checkout-svc
+# installed ../checkout-svc/.github/workflows/em-bindings.yml
+# commit it in checkout-svc. A private model repository needs the Actions secret EM_REPOS_TOKEN there …
+```
+
+It writes `.github/workflows/em-bindings.yml` into the checkout of `checkout-svc` on this
+machine, found the way every command finds a repository
+([cli.md](cli.md#how-a-repo-id-resolves)). Commit the file there. With no checkout here, pass
+`--out <path>` and copy the file in. The command writes nothing in the model's repository.
+
+The job it generates:
 
 ```yaml
 jobs:
   em-bindings:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with: { path: checkout-svc }                       # this repository, under its repo id
-      - uses: actions/checkout@v4
-        with: { repository: acme/storefront-model, path: storefront-model }
+      - name: Check out this repository as checkout-svc
+        uses: actions/checkout@v4
+        with:
+          path: checkout-svc
+      - name: Check out the model's repository
+        uses: actions/checkout@v4
+        with:
+          repository: acme/storefront-model
+          path: em-model
+          token: ${{ secrets.EM_REPOS_TOKEN || github.token }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      # No version here: em re-runs itself at storefront-model/.em-version.
-      - run: npx -y @milehimikey/em conform bindings check storefront-model/checkout/checkout.em --exit-code
+        with:
+          node-version: 20
+      - name: Check this repository's bindings at the em version the model pins
+        run: |
+          # for each model: read the nearest .em-version at or above it in em-model, then
+          npx -y "@milehimikey/em@$version" conform bindings check "$model" \
+            --repo "checkout-svc=checkout-svc" --only-repo "checkout-svc" --exit-code
 ```
 
-- The two checkouts are siblings, each in a directory named after its repo id, so the resolver's
-  sibling fallback finds `checkout-svc` with no `--repo` flag
-  ([cli.md](cli.md#how-a-repo-id-resolves)).
-- A repository the job did not check out fails its own bindings with `has no checkout here`.
-  Check out the ones this job is about, or scope the check with `--slice`.
-- `em repos check storefront-model/checkout/checkout.em` in the same job prints what resolved
-  and which pin is in force.
+- **Two checkouts, side by side.** This repository goes to a directory named after its repo id
+  and the model's repository to `em-model/`, both in the workspace. Neither is inside the other.
+- **The model repository's remote** is not in `system.yaml`, which records the code
+  repositories. `em ci init` reads it from the `origin` of the model repository it is run in;
+  `--model-remote <remote>` says otherwise. The checkout takes the model repository's default
+  branch.
+- **No em version is written in the file.** The step reads the model repository's `.em-version`
+  (the nearest one at or above the model, as `em` itself does) and installs exactly that
+  version. So the file does not change when `em` is upgraded, and `em upgrade` has no step for
+  it. The pin has to be 1.25.0 or later: `--only-repo` is new in that version.
+- **No `.em-version` in the model's repository: the job fails.** It prints
+  `the model's repository pins no em version: there is no .em-version at or above <model>` and
+  stops before any `em` runs. It does not fall back to the latest `em`. A file that holds
+  anything but a version fails the same way. Commit `.em-version` in the model's repository.
+- **Only this repository's bindings.** `--only-repo checkout-svc` leaves out the bindings in
+  other repositories, so the job needs no checkout of them
+  ([cli.md](cli.md#em-conform-bindings-check-file---repo-path)). A bindings file that cannot be
+  read, and a binding that names no repository in a slice whose code is in several, still fail:
+  they may be this repository's.
+- **Which models.** Every model, of those the command was given, whose code map places an
+  element in the repository. Give it the `system.yaml` to cover all of them.
+- **Triggers.** `pull_request` on the roots the code map places this repository's code under
+  (`src/orders/**` above) plus the workflow file, and `workflow_dispatch`. When any of that code
+  is at the repository's root there is no path filter. No model artifact is in the filter: this
+  is not the model's repository. The `on:` block is outside the markers and is written once;
+  change it when the code map's roots for the repository change.
+- **What it catches.** A pull request in the code repository that renames or removes something
+  a bindings file points at. The bindings of a slice being built are written later, at the
+  slice's closing step in the model's repository
+  ([external-implementers.md](external-implementers.md#when-the-code-is-in-another-repository)),
+  so they are not checked on the pull request that builds it.
+- **Refused** (exit 1, nothing written): an id that is not under `repos:`, `self` (the model's
+  repository has `em ci init` without the flag), a repository marked
+  [`deferred: true`](multi-repo.md#a-repository-built-later), a repository no code map places
+  anything in, and a model repository with no `origin` when `--model-remote` is not given.
+- **Marker-managed like the other two files.** The job sits between `GENERATED:em-bindings`
+  markers. Re-running the command refreshes it, `--check` reports drift, and jobs you add
+  around the markers are kept. A file generated for another repository is refused without
+  `--force`.
+- `em repos check storefront-model/checkout/checkout.em` prints what resolved and which pin is
+  in force. It reports no version for a repository that uses the generated workflow.
 - **Do not write `@milehimikey/em@<version>` in a code repository's workflow, add it to its
   `package.json`, or give it a `.em-version`.** Each is a second pin that will drift from the
   model's. `em repos check` reports every one it finds, and fails with `--exit-code`.
-- `em ci init` does not generate this workflow; it generates the model repository's. Write this
-  job by hand.
+
+### The token that reads the model's repository
+
+The checkout of the model's repository passes
+`token: ${{ secrets.EM_REPOS_TOKEN || github.token }}`: the same expression, and the same secret
+name, as [the conformance job's checkouts](#the-token-that-reads-the-code-repositories). Here
+the secret is read in the **code** repository, because that is where this workflow runs.
+
+- **A public model repository needs no setup.**
+- **A private one needs the secret in each code repository.** Create a fine-grained personal
+  access token whose repository access is the model's repository and whose only permission is
+  **Contents: Read-only**, and save it as the Actions secret `EM_REPOS_TOKEN` in the code
+  repository. An organisation secret shared with the code repositories does it once.
+- The code repository's own checkout uses the workflow's token and needs nothing.
+- **A GitHub App token instead.** Swap it in as shown for the conformance job: mint the token
+  with `actions/create-github-app-token`, pass it as the checkout's `token:`, and remove the
+  two `GENERATED:em-bindings` marker lines so the next run of the command leaves the edit alone.
+- **A model repository that is not on GitHub** gets a commented placeholder and a warning, as
+  [a code repository does](#a-repository-that-is-not-on-github). Replace the comment with a
+  step that clones it to `em-model`, and remove the marker lines. Until then the job fails with
+  `no model at em-model/…`.
 
 ## `em coverage` (opt-in)
 

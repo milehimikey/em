@@ -293,7 +293,12 @@ function describeKey(node: unknown): string {
 // names none and the slice's code is in several) and `repoResolved` (false when that repo has no
 // checkout here, or is unknown; the file is then not looked for). Both keys are absent in the
 // single-repository case, whose document is byte-identical to 1.0's apart from this version.
-export const BINDINGS_CHECK_SCHEMA_VERSION = "1.1";
+// 1.2 (GH #615): `--only-repo <id>` checks one repository's bindings. The document then carries
+// a top-level `onlyRepo` (the id), lists only the bindings that are in that repository or cannot
+// be attributed to another one, and an invariant site that is in another repository carries
+// `skipped: true` (not looked for, never a failure). Without the option the document is
+// byte-identical to 1.1's apart from this version.
+export const BINDINGS_CHECK_SCHEMA_VERSION = "1.2";
 
 /** GH #532: where each repo id is on this machine, for a check that spans repositories. Built by
  *  the caller (cli/bindingRepos.ts) from the code map and the repo resolver; this module only
@@ -304,6 +309,10 @@ export interface BindingRepos {
   /** The repo a binding with no `repo:` lives in, for this slice: the slice's one repository,
    *  or the list of candidates when its code is in several. */
   defaultRepo(sliceKey: string): string | string[];
+  /** GH #615 (`--only-repo`): check only the bindings in this repository. A binding known to be
+   *  in another one is not looked for; one that cannot be attributed (it names no repo and the
+   *  slice's code is in several) is still checked, and still fails. */
+  onlyRepo?: string;
 }
 
 export interface SiteCheck extends BindingSite {
@@ -316,6 +325,9 @@ export interface SiteCheck extends BindingSite {
   /** The repo id the file was looked for in; `null` when the binding names none and the slice's
    *  code is in several repositories. Overrides `BindingSite.repo`'s "as written" meaning here. */
   resolvedRepo?: string | null;
+  /** GH #615, `--only-repo` only: the site is in another repository than the one asked for, so
+   *  its file was not looked for. `ok` is true: it is not this check's to fail. */
+  skipped?: true;
 }
 
 export interface ElementCheck {
@@ -368,6 +380,8 @@ export interface BindingsCheckRunResult {
   ok: boolean;
   /** The `--slice` key given, or `null` when every `conformance/bindings/*.yaml` was scanned. */
   slice: string | null;
+  /** GH #615: the `--only-repo` id; absent when the check was not scoped to one repository. */
+  onlyRepo?: string;
   files: BindingsFileResult[];
   summary: BindingsCheckSummary;
 }
@@ -484,6 +498,9 @@ function checkSite(repos: string | BindingRepos, sliceKey: string, site: Binding
       const problem = `names no repo, and the slice's code is in several (${fallback.join(", ")}) — add \`repo:\` to the binding`;
       return { file: site.file, identifier: site.identifier, fileExists: false, identifierFound: false, ok: false, resolvedRepo: null, repoProblem: problem };
     }
+    if (repos.onlyRepo !== undefined && fallback !== repos.onlyRepo) {
+      return { file: site.file, identifier: site.identifier, fileExists: false, identifierFound: false, ok: true, resolvedRepo: fallback, repoProblem: null, skipped: true };
+    }
     const where = repos.dirOf(fallback);
     if ("problem" in where) {
       return { file: site.file, identifier: site.identifier, fileExists: false, identifierFound: false, ok: false, resolvedRepo: fallback, repoProblem: where.problem };
@@ -509,11 +526,17 @@ function checkSite(repos: string | BindingRepos, sliceKey: string, site: Binding
   return { file: site.file, identifier: site.identifier, fileExists, identifierFound, ok: fileExists && identifierFound, ...(repoFacts ?? {}) };
 }
 
-function checkElement(repos: string | BindingRepos, sliceKey: string, el: BindingElement, validRefs: ReadonlySet<string>): ElementCheck {
+/** `null` under `--only-repo` for an element that is in another repository: it is left out. */
+function checkElement(repos: string | BindingRepos, sliceKey: string, el: BindingElement, validRefs: ReadonlySet<string>): ElementCheck | null {
   if (!validRefs.has(el.ref)) {
+    if (typeof repos !== "string" && repos.onlyRepo !== undefined) {
+      const repo = el.repo ?? repos.defaultRepo(sliceKey);
+      if (typeof repo === "string" && repo !== repos.onlyRepo) return null;
+    }
     return { ref: el.ref, file: el.file, identifier: el.identifier, note: el.note, knownRef: false, fileExists: null, identifierFound: null, ok: false };
   }
   const site = checkSite(repos, sliceKey, el);
+  if (site.skipped) return null;
   return {
     ref: el.ref,
     file: el.file,
@@ -533,7 +556,8 @@ function checkInvariant(repos: string | BindingRepos, sliceKey: string, inv: Bin
   return { id: inv.id, enforcedIn, testedIn, ok: enforcedIn.ok && testedIn.ok };
 }
 
-function checkOneBindingsFile(refs: RefsResult, modelDir: string, repoDir: string | BindingRepos, sliceKey: string): BindingsFileResult {
+/** `null` under `--only-repo` for a file with no binding in that repository: it is left out. */
+function checkOneBindingsFile(refs: RefsResult, modelDir: string, repoDir: string | BindingRepos, sliceKey: string): BindingsFileResult | null {
   const path = bindingsFilePath(sliceKey);
   const absPath = join(modelDir, path);
   if (!existsSync(absPath)) {
@@ -553,8 +577,10 @@ function checkOneBindingsFile(refs: RefsResult, modelDir: string, repoDir: strin
     return { path, slice: parsed.doc.slice, kind: "unknown-slice", ok: false, errors: [`slice "${parsed.doc.slice}" is not in the model`], elements: [], invariants: [] };
   }
   const validRefs = elementRefsForSlice(refs, parsed.doc.slice);
-  const elements = parsed.doc.elements.map((el) => checkElement(repoDir, parsed.doc.slice, el, validRefs));
-  const invariants = parsed.doc.invariants.map((inv) => checkInvariant(repoDir, parsed.doc.slice, inv));
+  const elements = parsed.doc.elements.map((el) => checkElement(repoDir, parsed.doc.slice, el, validRefs)).filter((e): e is ElementCheck => e !== null);
+  // An invariant stays while either of its sites is this check's to look at.
+  const invariants = parsed.doc.invariants.map((inv) => checkInvariant(repoDir, parsed.doc.slice, inv)).filter((i) => !(i.enforcedIn.skipped && i.testedIn.skipped));
+  if (typeof repoDir !== "string" && repoDir.onlyRepo !== undefined && elements.length === 0 && invariants.length === 0) return null;
   const ok = elements.every((e) => e.ok) && invariants.every((i) => i.ok);
   return { path, slice: parsed.doc.slice, kind: "checked", ok, errors: [], elements, invariants };
 }
@@ -596,8 +622,9 @@ function summarize(files: BindingsFileResult[]): BindingsCheckSummary {
  */
 export function runBindingsCheck(refs: RefsResult, modelDir: string, repoDir: string | BindingRepos, sliceKey?: string): BindingsCheckRunResult {
   const sliceKeys = sliceKey !== undefined ? [sliceKey] : listBindingsSliceKeys(modelDir);
-  const files = sliceKeys.map((key) => checkOneBindingsFile(refs, modelDir, repoDir, key));
-  return { ok: files.every((f) => f.ok), slice: sliceKey ?? null, files, summary: summarize(files) };
+  const files = sliceKeys.map((key) => checkOneBindingsFile(refs, modelDir, repoDir, key)).filter((f): f is BindingsFileResult => f !== null);
+  const onlyRepo = typeof repoDir === "string" ? undefined : repoDir.onlyRepo;
+  return { ok: files.every((f) => f.ok), slice: sliceKey ?? null, ...(onlyRepo === undefined ? {} : { onlyRepo }), files, summary: summarize(files) };
 }
 
 /** `em conform bindings check --json` document. Explicit nulls, deterministic key order, no
@@ -606,6 +633,7 @@ export function buildBindingsCheckJson(result: BindingsCheckRunResult): string {
   const doc = {
     bindingsCheckSchemaVersion: BINDINGS_CHECK_SCHEMA_VERSION,
     slice: result.slice,
+    ...(result.onlyRepo === undefined ? {} : { onlyRepo: result.onlyRepo }),
     ok: result.ok,
     files: result.files.map((f) => ({
       path: f.path,
@@ -651,8 +679,11 @@ export function buildBindingsCheckJson(result: BindingsCheckRunResult): string {
 }
 
 /** GH #532: the two repo keys of a multi-repository check; nothing on a single-repository one. */
-function repoJson(c: { resolvedRepo?: string | null; repoProblem?: string | null }): { repo?: string | null; repoResolved?: boolean } {
-  return c.resolvedRepo === undefined ? {} : { repo: c.resolvedRepo, repoResolved: (c.repoProblem ?? null) === null };
+function repoJson(c: { resolvedRepo?: string | null; repoProblem?: string | null; skipped?: true }): { repo?: string | null; repoResolved?: boolean; skipped?: true } {
+  if (c.resolvedRepo === undefined) return {};
+  // GH #615: a skipped site's repository was never resolved, because nothing was looked for there.
+  if (c.skipped) return { repo: c.resolvedRepo, repoResolved: false, skipped: true };
+  return { repo: c.resolvedRepo, repoResolved: (c.repoProblem ?? null) === null };
 }
 
 /** `<repo>:<file>` on a multi-repository check, the bare file otherwise. */
@@ -676,6 +707,10 @@ function siteFailureReason(flags: { fileExists: boolean | null; identifierFound:
  *  lines, then one summary line. Exported so tests can assert on it without spawning the CLI. */
 export function renderBindingsCheckText(result: BindingsCheckRunResult): string {
   const lines: string[] = [];
+  if (result.files.length === 0 && result.onlyRepo !== undefined) {
+    lines.push(`no bindings in repo "${result.onlyRepo}"${result.slice !== null ? ` for slice "${result.slice}"` : ""}`);
+    return lines.join("\n");
+  }
   if (result.files.length === 0) {
     lines.push(result.slice !== null ? `no bindings files found for slice "${result.slice}"` : `no bindings files found (${BINDINGS_DIR}/*.yaml)`);
     return lines.join("\n");
@@ -711,6 +746,10 @@ export function renderBindingsCheckText(result: BindingsCheckRunResult): string 
         ["enforced", i.enforcedIn],
         ["tested", i.testedIn],
       ] as const) {
+        if (site.skipped) {
+          lines.push(`  [skip] ${i.id} ${label}: ${siteLabel(site)} ("${site.identifier}") — in another repository, not checked`);
+          continue;
+        }
         const reason = siteFailureReason(site);
         lines.push(`  [${site.ok ? "ok" : "FAIL"}] ${i.id} ${label}: ${siteLabel(site)} ("${site.identifier}")${reason ? ` — ${reason}` : ""}`);
       }
@@ -718,6 +757,7 @@ export function renderBindingsCheckText(result: BindingsCheckRunResult): string 
   }
   const s = result.summary;
   lines.push("");
+  if (result.onlyRepo !== undefined) lines.push(`only the bindings in repo "${result.onlyRepo}" were checked`);
   lines.push(
     `summary: ${s.filesChecked} file(s) checked, ${s.filesFailed} failed; ` +
       `${s.elementsChecked} element binding(s), ${s.elementsFailed} failed; ` +

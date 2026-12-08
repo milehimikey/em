@@ -72,7 +72,7 @@ describe("em conform bindings check across repositories (GH #532)", () => {
     // No `repo:` on the binding: the slice's one repository, from the code map.
     expect(r.stdout).toContain('[ok] view.open-orders -> orders:src/OpenOrders.kt ("OpenOrders")');
     const doc = JSON.parse(em(["conform", "bindings", "check", "shop.em", "--json"], dir).stdout);
-    expect(doc.bindingsCheckSchemaVersion).toBe("1.1");
+    expect(doc.bindingsCheckSchemaVersion).toBe("1.2");
     expect(doc.files.map((f: any) => f.elements.map((e: any) => [e.ref, e.repo, e.repoResolved, e.ok]))).toEqual([
       [["view.open-orders", "orders", true, true]],
       [["ui.checkout", "web", true, true], ["command.place-order", "orders", true, true]],
@@ -130,6 +130,80 @@ describe("em conform bindings check across repositories (GH #532)", () => {
     expect(two.stderr).toContain("this model's code is in 2 repositories (web, orders), so a bare path is ambiguous");
   });
 
+  // GH #615: what a code repository's own CI runs. Only that repository is checked out there.
+  it("--only-repo checks one repository's bindings and needs no checkout of the others", () => {
+    const moved = join(base, "web-moved");
+    spawnSync("mv", [join(base, "web"), moved]);
+    try {
+      // Without the scope, the binding in `web` fails for want of a checkout.
+      expect(em(["conform", "bindings", "check", "shop.em", "--exit-code"], dir).status).toBe(1);
+      const r = em(["conform", "bindings", "check", "shop.em", "--only-repo", "orders", "--exit-code"], dir);
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain('[ok] command.place-order -> orders:src/Handler.kt ("placeOrder")');
+      expect(r.stdout).toContain('[ok] view.open-orders -> orders:src/OpenOrders.kt ("OpenOrders")');
+      expect(r.stdout).not.toContain("ui.checkout");
+      expect(r.stdout).toContain('only the bindings in repo "orders" were checked');
+      expect(r.stdout).toContain("summary: 2 file(s) checked, 0 failed; 2 element binding(s), 0 failed");
+      // The one repository in play is the one a bare --repo names, and <id>=<path> works too.
+      for (const repo of [join(base, "orders"), `orders=${join(base, "orders")}`]) {
+        expect(em(["conform", "bindings", "check", "shop.em", "--only-repo", "orders", "--repo", repo, "--exit-code"], dir).status, repo).toBe(0);
+      }
+    } finally {
+      spawnSync("mv", [moved, join(base, "web")]);
+    }
+    const doc = JSON.parse(em(["conform", "bindings", "check", "shop.em", "--only-repo", "web", "--json"], dir).stdout);
+    expect(doc.onlyRepo).toBe("web");
+    // A file with no binding in the repository is left out, not listed empty.
+    expect(doc.files.map((f: any) => [f.slice, f.elements.map((e: any) => e.ref)])).toEqual([["place-order", ["ui.checkout"]]]);
+    expect(doc.summary).toMatchObject({ filesChecked: 1, elementsChecked: 1, elementsFailed: 0 });
+    // Without the option there is no `onlyRepo` key.
+    expect("onlyRepo" in JSON.parse(em(["conform", "bindings", "check", "shop.em", "--json"], dir).stdout)).toBe(false);
+  });
+
+  it("--only-repo still fails what is in the repository, and what cannot be attributed to another", () => {
+    bind("place-order.yaml", SPLIT.replace("identifier: placeOrder", "identifier: renamedAway"));
+    const broken = em(["conform", "bindings", "check", "shop.em", "--only-repo", "orders", "--exit-code"], dir);
+    expect(broken.status).toBe(1);
+    expect(broken.stdout).toContain('[FAIL] command.place-order -> orders:src/Handler.kt ("renamedAway") — identifier not found');
+    // The same breakage is not the other repository's to fail.
+    expect(em(["conform", "bindings", "check", "shop.em", "--only-repo", "web", "--exit-code"], dir).status).toBe(0);
+    // A binding that names no repo in a slice with two could be in either: both fail it.
+    bind("place-order.yaml", `bindingsSchemaVersion: "1.0"\nslice: place-order\nelements:\n  - {ref: command.place-order, file: src/Handler.kt, identifier: placeOrder}\n`);
+    for (const id of ["orders", "web"]) {
+      const r = em(["conform", "bindings", "check", "shop.em", "--only-repo", id, "--exit-code"], dir);
+      expect(r.status, id).toBe(1);
+      expect(r.stdout, id).toContain("names no repo, and the slice's code is in several");
+    }
+    // So does a file that cannot be read as a bindings file.
+    bind("place-order.yaml", "not: [valid");
+    expect(em(["conform", "bindings", "check", "shop.em", "--only-repo", "web", "--exit-code"], dir).status).toBe(1);
+    bind("place-order.yaml", SPLIT);
+  });
+
+  it("--only-repo: an invariant site in another repository is skipped, not failed; an unknown id is refused", () => {
+    writeFileSync(join(base, "web", "src", "Checkout.test.tsx"), "it('INV-1 total is shown', () => {})\n");
+    bind(
+      "place-order.yaml",
+      `${SPLIT}invariants:\n  - id: INV-1\n    enforcedIn: {repo: orders, file: src/Handler.kt, identifier: placeOrder}\n    testedIn: {repo: web, file: src/Checkout.test.tsx, identifier: INV-1}\n`,
+    );
+    const r = em(["conform", "bindings", "check", "shop.em", "--slice", "place-order", "--only-repo", "orders", "--exit-code"], dir);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('[ok] INV-1 enforced: orders:src/Handler.kt ("placeOrder")');
+    expect(r.stdout).toContain('[skip] INV-1 tested: web:src/Checkout.test.tsx ("INV-1") — in another repository, not checked');
+    const doc = JSON.parse(em(["conform", "bindings", "check", "shop.em", "--slice", "place-order", "--only-repo", "orders", "--json"], dir).stdout);
+    expect(doc.files[0].invariants[0]).toMatchObject({ ok: true, enforcedIn: { repo: "orders", ok: true }, testedIn: { repo: "web", repoResolved: false, skipped: true, ok: true } });
+    expect("skipped" in doc.files[0].invariants[0].enforcedIn).toBe(false);
+    // A slice with nothing in the repository says so.
+    expect(em(["conform", "bindings", "check", "shop.em", "--slice", "open-orders", "--only-repo", "web", "--exit-code"], dir)).toMatchObject({
+      status: 0,
+      stdout: 'no bindings in repo "web" for slice "open-orders"\n',
+    });
+    const unknown = em(["conform", "bindings", "check", "shop.em", "--only-repo", "mobile"], dir);
+    expect(unknown.status).toBe(1);
+    expect(unknown.stderr).toContain('--only-repo mobile: no repo "mobile" is declared under `repos:` in system.yaml (declared: web, orders');
+    bind("place-order.yaml", SPLIT);
+  });
+
   it("layout 2: no bindings repo: at all, a code map with one default repo, and the check finds the code repo by itself", () => {
     writeFileSync(join(dir, "code-map.yaml"), `codeMapSchemaVersion: "1.0"\ndefault: {repo: orders}\n`);
     bind("place-order.yaml", null);
@@ -145,7 +219,7 @@ describe("em conform bindings check across repositories (GH #532)", () => {
     const withFlag = em(["conform", "bindings", "check", "shop.em", "--repo", join(base, "orders"), "--json"], dir);
     const doc = JSON.parse(withFlag.stdout);
     expect(doc).toEqual({
-      bindingsCheckSchemaVersion: "1.1",
+      bindingsCheckSchemaVersion: "1.2",
       slice: null,
       ok: true,
       files: [

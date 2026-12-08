@@ -35,6 +35,15 @@ em validate checkout/checkout.em             # the code map is checked with the 
 em query slices checkout/checkout.em         # each slice's places
 em export checkout/checkout.em               # places on the model, each slice and each element
 em conform bindings check checkout/checkout.em --exit-code   # each binding looked for in its own repository
+em conform bindings check checkout/checkout.em --only-repo payments-svc --exit-code   # one repository's bindings
+```
+
+To generate the workflow a code repository runs, give the model's repository an `origin` (the
+workflow checks it out by that remote) and name the code repository:
+
+```bash
+git remote add origin git@github.com:example/storefront-model.git
+em ci init checkout/checkout.em --for-repo checkout-svc      # writes ../checkout-svc/.github/workflows/em-bindings.yml
 ```
 
 ## What it shows
@@ -60,6 +69,11 @@ em conform bindings check checkout/checkout.em --exit-code   # each binding look
   repository (`echo "<version>" > storefront-model/.em-version`); the code repositories carry
   none, and `em repos check` reports any that do. The example ships without the file so that it
   runs on whichever `em` you have.
+- **A workflow per code repository.** The generated `em-bindings.yml` checks the model's
+  repository out beside the code, reads that `.em-version`, and runs the bindings check for
+  that repository's bindings only. With no `.em-version` in the model's repository its job
+  fails; it never runs the latest `em`
+  ([docs/ci.md](../../docs/ci.md#a-code-repository-run-em-at-the-models-pin)).
 
 See [docs/multi-repo.md](../../docs/multi-repo.md) for the layouts this covers and how to choose
 between them.
