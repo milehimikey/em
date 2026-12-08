@@ -18,6 +18,21 @@ import { edgeColorFor } from "../emit/theme.js";
 import { Box, Rect } from "./svgGeometry.js";
 
 const STROKE = 1.5;
+// GH #589: an `updates from` link is drawn dashed, thinner and in a paler tint of the colour a
+// `from` link out of the same element has, so it reads as "keeps rows current", apart from the
+// solid link of the event that puts the row there.
+export const UPDATES_STROKE_WIDTH = 1.2;
+export const UPDATES_DASH = "5 4";
+export const UPDATES_TINT = 0.35; // share of white mixed into the source kind's edge colour
+
+/** What a render draws beyond the model itself. One object so every command that draws
+ *  (`em render` and its --slice/--storyline/--map forms, `em watch`, `em catalog`) passes the
+ *  same choice down to composeSvg and the slice diagram. */
+export interface DrawOptions {
+  /** `--hide-updates-from` (GH #589): leave `updates from` links out of the picture, as em
+   *  1.21.0 to 1.24.0 drew it (GH #414). The "Kept current by" legend lists them either way. */
+  hideUpdatesFrom?: boolean;
+}
 const MIN_BOW = 24;
 const MAX_BOW = 90;
 const SAME_ROW_EPS = 10; // |cy| difference under this counts as the same row
@@ -39,8 +54,10 @@ export function buildEdgeOverlay(
   model: NormalizedModel,
   rects: Map<string, Rect>,
   anchors: Map<string, number> = new Map(),
+  opts: DrawOptions = {},
 ): EdgeOverlay {
   const paths: string[] = [];
+  const updatePaths: string[] = [];
   const colors = new Set<string>();
   const box: Box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
 
@@ -51,16 +68,22 @@ export function buildEdgeOverlay(
   const sideLaneByColumn = new Map<number, number>();
   const drawn = new Set<string>();
   const rectKey = new Map<Rect, string>();
-  for (const e of semanticEdges(model)) {
+  // GH #589: `updates from` links are routed after every other edge, so the gutter lanes and
+  // the once-per-box-pair bookkeeping give the other edges exactly the paths they have with
+  // the links hidden: showing them adds lines and moves none.
+  const all = semanticEdges(model);
+  const ordered = [
+    ...all.filter((e) => e.source !== "updates-from"),
+    ...(opts.hideUpdatesFrom ? [] : all.filter((e) => e.source === "updates-from")),
+  ];
+  for (const e of ordered) {
     // A `loops-to` edge (MIL-199) is never drawn as an arrow — the timeline's forward-only
     // laws stay intact; the loop is a numbered marker + legend entry instead
     // (render/drawNotes.ts's `buildLoopsToMarkers`/`appendNoteLegend`). It still exists in
     // `semanticEdges()` for `em query`/`em export` (the one shared derivation, model/edges.ts),
     // so it must be skipped here explicitly rather than never emitted at all.
     if (e.source === "loops-to") continue;
-    // An `updates from` source keeps rows current; it is listed in the legend ("Kept current
-    // by", render/drawNotes.ts), never drawn — the picture shows what puts work on the list.
-    if (e.source === "updates-from") continue;
+    const updates = e.source === "updates-from";
     const f = rects.get(e.from);
     const t = rects.get(e.to);
     if (!f || !t) continue;
@@ -69,7 +92,8 @@ export function buildEdgeOverlay(
     const drawnKey = `${e.from}>${rectKey.get(t) ?? (rectKey.set(t, e.to), e.to)}`;
     if (drawn.has(drawnKey)) continue;
     drawn.add(drawnKey);
-    const color = edgeColorFor(model.byId.get(e.from)?.kind);
+    const base = edgeColorFor(model.byId.get(e.from)?.kind);
+    const color = updates ? tint(base, UPDATES_TINT) : base;
     const fSlice = model.byId.get(e.from)?.sliceIndex;
     const tSlice = model.byId.get(e.to)?.sliceIndex;
     let d: string;
@@ -131,11 +155,22 @@ export function buildEdgeOverlay(
     }
     colors.add(color);
     grow(box, d);
-    paths.push(
-      `<path fill="none" stroke="${color}" stroke-width="${STROKE}" ` +
-        `d="${d}" marker-end="url(#${markerId(color)})"/>`,
-    );
+    if (updates) {
+      updatePaths.push(
+        `<path class="em-edge-updates" fill="none" stroke="${color}" stroke-width="${UPDATES_STROKE_WIDTH}" ` +
+          `stroke-dasharray="${UPDATES_DASH}" d="${d}" marker-end="url(#${markerId(color)})"/>`,
+      );
+    } else {
+      paths.push(
+        `<path fill="none" stroke="${color}" stroke-width="${STROKE}" ` +
+          `d="${d}" marker-end="url(#${markerId(color)})"/>`,
+      );
+    }
   }
+  // The solid links go first and the dashed ones after them, in the same group: the arrowhead
+  // markers are declared in first-use order, so the defs of a picture with the links hidden
+  // are a prefix of the defs with them shown.
+  paths.push(...updatePaths);
 
   const markers = [...colors].map(marker).join("");
   return {
@@ -433,6 +468,19 @@ function marker(color: string): string {
     `orient="auto" markerUnits="userSpaceOnUse">` +
     `<path d="M0,0 L7,3 L0,6 Z" fill="${color}"/></marker>`
   );
+}
+
+/** `color` (#RRGGBB) with `share` of white mixed in: a solid paler colour, not an opacity, so
+ *  the PNG and PDF outputs match the SVG without relying on stroke-opacity support. */
+export function tint(color: string, share: number): string {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+  if (!m) return color;
+  const mix = (h: string) =>
+    Math.round(parseInt(h, 16) * (1 - share) + 255 * share)
+      .toString(16)
+      .padStart(2, "0")
+      .toUpperCase();
+  return `#${mix(m[1])}${mix(m[2])}${mix(m[3])}`;
 }
 
 function markerId(color: string): string {

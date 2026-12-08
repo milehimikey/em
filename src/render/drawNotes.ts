@@ -44,6 +44,8 @@
 import { Element, NormalizedModel } from "../model/model.js";
 import { computeRefs } from "../model/refs.js";
 import { Rect } from "./svgGeometry.js";
+import { edgeColorFor } from "../emit/theme.js";
+import { tint, UPDATES_DASH, UPDATES_STROKE_WIDTH, UPDATES_TINT } from "./drawEdges.js";
 
 const FOLD = 13; // leg length of the dog-ear, in user units
 const INSET = 5; // pull off the bounding corner so it clears rounded box corners
@@ -55,7 +57,8 @@ const DIVERGENCE_FILL = "#26A69A"; // muted teal (accepted divergences — settl
 const DIVERGENCE_STROKE = "#00695C"; // dark teal
 const LOOP_FILL = "#5C6BC0"; // indigo (MIL-199: loops-to — the one marker with no drawn arrow)
 const LOOP_STROKE = "#283593"; // dark indigo
-const UPDATES_STROKE = "#2E7D32"; // dark green (`updates from`: sources listed, never drawn)
+const UPDATES_STROKE = "#2E7D32"; // dark green (`updates from`: the "Kept current by" legend section)
+const UPDATES_KEY_W = 26; // length of the dashed sample line that keys the section to the drawn links
 
 /**
  * Elements carrying a note, in document order, EXCLUDING an element whose `.note` is its
@@ -92,7 +95,8 @@ export function loopedElements(model: NormalizedModel): Element[] {
 }
 
 /** Views carrying an `updates from` clause, in document order: the events that keep their rows
- *  current or remove them. Listed in the legend's "Kept current by" section; no arrow, no marker. */
+ *  current or remove them. Listed in the legend's "Kept current by" section; the links
+ *  themselves are drawn dashed by render/drawEdges.ts (GH #589), and there is no marker. */
 export function updatedElements(model: NormalizedModel): Element[] {
   return model.elements.filter((el) => (el.updatesFrom ?? []).length > 0);
 }
@@ -294,6 +298,7 @@ export function appendNoteLegend(
   svg: string,
   model: NormalizedModel,
   hrefOf: HrefOf = rawNote,
+  updatesDrawn = false,
 ): string {
   const noted = notedElements(model);
   const issued = issuedElements(model);
@@ -384,8 +389,18 @@ export function appendNoteLegend(
   }
 
   if (updated.length > 0) {
+    // GH #589: when the links are drawn, a dashed sample in their style sits before the heading
+    // and keys it to them. With the links hidden the section is what it was before, to the byte.
+    let headX = minX + PAD_X;
+    if (updatesDrawn) {
+      const color = tint(edgeColorFor("event"), UPDATES_TINT);
+      sections +=
+        `<line class="em-edge-updates-key" x1="${n(headX)}" y1="${n(sectionY + 10)}" x2="${n(headX + UPDATES_KEY_W)}" ` +
+        `y2="${n(sectionY + 10)}" stroke="${color}" stroke-width="${UPDATES_STROKE_WIDTH}" stroke-dasharray="${UPDATES_DASH}"/>`;
+      headX += UPDATES_KEY_W + 6;
+    }
     sections +=
-      `<text x="${n(minX + PAD_X)}" y="${n(sectionY + 14)}" font-family="Helvetica" ` +
+      `<text x="${n(headX)}" y="${n(sectionY + 14)}" font-family="Helvetica" ` +
       `font-weight="bold" font-size="12" fill="${UPDATES_STROKE}">Kept current by</text>`;
     sections += updated
       .map((el, i) => updatesRow(el, minX + PAD_X, sectionY + HEAD_H + i * LINE_H + 13))
@@ -403,8 +418,9 @@ export function appendNoteLegend(
   return out.replace(/(<\/g>\s*)(<\/svg>)/, (_m, g: string, end: string) => g + legend + end);
 }
 
-/** One "Kept current by" legend row: `<View> — Event A, Event B` (no number: nothing on the
- *  diagram points here, the row stands for the arrows deliberately not drawn). */
+/** One "Kept current by" legend row: `<View> — Event A, Event B` (no number: the row names the
+ *  sources of the view's dashed links, including any that have no box in this picture or that
+ *  `--hide-updates-from` left undrawn). */
 function updatesRow(el: Element, x: number, y: number): string {
   return (
     `<text x="${n(x)}" y="${n(y)}" font-family="Helvetica" font-size="11" fill="#202124">` +

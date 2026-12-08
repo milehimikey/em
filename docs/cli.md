@@ -286,6 +286,7 @@ renders.
 | `--full-model` | With `--map`: also write the full model's page (`_full-model.html`) and list it in each page's picker |
 | `--emit-dot` | Print the generated Graphviz DOT instead of rendering (or write it with `-o`) |
 | `--keep-empty-lanes` | Keep the API lane even when no slice uses it |
+| `--hide-updates-from` | Leave [`updates from`](dsl.md#updates-from) links out of the picture (they are drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew, byte for byte |
 
 ```bash
 em render model.em                 # -> model.svg
@@ -319,6 +320,19 @@ thick blue arrow for a declared `after`, a dashed amber arrow labelled with the 
 elements of one storyline feeding another (a `from`, an `updates from`, an `arrow` or a `loops-to`
 crossing the boundary). Refuses on a model with no storylines; can't be combined with `--slice`,
 `--storyline` or `--emit-dot`.
+
+**`updates from` links (GH #589).** A view's [`updates from`](dsl.md#updates-from) sources are drawn
+by default: a dashed, thinner line in a paler tint of the colour a `from` link has, so the event
+that puts a row on the list (solid) reads apart from the events that keep the row current or remove
+it (dashed). The legend's "Kept current by" section lists every such source per view, with a dashed
+sample beside its heading. This holds for the full render, `--slice` (a State View's diagram gets one
+source column per `updates from` event, as it does per `from` event), `--storyline`, `--map`,
+`em watch` (with or without `--serve`) and `em catalog`. A link is drawn only when both ends have a
+box in the picture: in a `--storyline` render, or a `--map` frame, an `updates from` source that
+lives in another storyline has no box, so that link is not drawn there (the same rule as a `from`
+source outside the storyline) and the legend still names it.
+`--hide-updates-from` on any of those commands leaves the links and their source columns out and
+drops the legend's dashed sample: the output is the picture em 1.21.0 to 1.24.0 drew, byte for byte.
 
 **The canvas is the root of a static site.** Beside `map.html`, `--map` writes one
 `<kebab-slug>.html` per storyline: the same viewer `em watch --serve` serves, with that
@@ -388,6 +402,7 @@ stop.
 | `-o, --out <path>` | Output path; the extension picks the format |
 | `-T, --format <fmt>` | Output format; takes precedence over the `-o` extension |
 | `--keep-empty-lanes` | Keep the API lane even when no slice uses it |
+| `--hide-updates-from` | Leave [`updates from`](dsl.md#updates-from) links out of the picture (they are drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew, byte for byte |
 | `--serve` | Serve a live browser viewer with instant push-reload |
 | `--port <n>` | Port for `--serve` (default 5173; falls forward if taken) |
 | `--storyline <name>` | (GH #309, deferred from #277) Open the live view inside one storyline's subset — requires `--serve` |
@@ -4201,6 +4216,7 @@ required-vs-optional rules; neither `version` nor lineage is shown in the catalo
 | `-T, --format <fmt>` | Diagram format embedded in the catalog — `svg` or `png` only (default `svg`); pdf isn't browser-embeddable, so it's out of scope here |
 | `--title <text>` | Catalog site title (default `Event Model Catalog`) |
 | `--keep-empty-lanes` | Keep the API lane even when no slice uses it |
+| `--hide-updates-from` | Leave [`updates from`](dsl.md#updates-from) links out of the picture (they are drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew, byte for byte |
 
 ```bash
 em catalog model.em                              # -> catalog/

@@ -32,3 +32,7 @@ internal/
 # MIL-162 portal spike's demo output — regenerate with
 # `tsx prototypes/portal-spike/spike.ts`, never checked in (see that directory's README).
 /prototypes/portal-spike/demo-output.html
+
+# GH #589: SVGs rendered on main before `updates from` links were drawn; the tests compare
+# `--hide-updates-from` output against them byte for byte.
+!test/fixtures/gh589/**/*.svg

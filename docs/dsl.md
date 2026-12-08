@@ -273,9 +273,12 @@ view Overdue Loans To Notify
   `from` list (after the `from` names), so `derived from`, the fields-completeness checks,
   [both-ends-of-a-flow](validation.md#both-ends-of-a-flow), `em slice sync`'s built-from list,
   `em query` and drift all see them exactly as before. A model with no `updates from` is unchanged.
-- **No arrow is drawn for an `updates from` source.** The diagram's legend gains a "Kept
-  current by" section: `<View> — Event B, Event C`. `em render --slice` and `--storyline` draw
-  no source column for one either, the same treatment `loops-to` gets.
+- **An `updates from` link is drawn dashed** (since 1.25.0, GH #589): thinner and paler than a
+  `from` link, so the trigger still reads as the story and no event looks unread. The diagram's
+  legend has a "Kept current by" section: `<View> — Event B, Event C`. `em render --slice` gives
+  a State View one source column per `updates from` event; a `--storyline` render draws the link
+  when the source is in the storyline. `--hide-updates-from` (on `em render`, `em watch` and
+  `em catalog`) leaves the links out and gives the 1.21.0 picture back, legend only.
 - `em export` (schema `1.20`): the element gains `updatesFrom: { name, ref }[] | null`, the
   same shape as `from`; `from` keeps the union. The resolved connection is in `model.edges`
   with `source: "updates-from"`.

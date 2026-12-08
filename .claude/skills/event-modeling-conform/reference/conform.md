@@ -202,7 +202,7 @@ cases, mutually exclusive:
      evidence for an `updates from` source as drift; that is literally what the clause says it
      isn't. `em export`'s `from` list is the union of both (so `em diff`'s structural comparison
      sees every source regardless of which list it's in — folding `from`/`updates from` into each
-     other is NOT itself a structural change `em diff` would catch), but the *diagram* draws no
+     other is NOT itself a structural change `em diff` would catch), but the *diagram* draws a dashed
      arrow for an `updates from` source and the *evidence walk* above should read the same way:
      check it as "does this row get kept current/removed", not "does this cause a new row".
    - **Accepted divergences:** before treating any finding as drift, check whether the

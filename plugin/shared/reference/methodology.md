@@ -353,13 +353,14 @@ drift into **CRUD laid on a timeline**; these rules stop that. Quoted lines are 
   events a view legitimately reads, only the ones that **put work on the list** are the story — they
   go in `from` and are drawn. Every event that merely **keeps a row current or removes it** (a due
   date moved, an address changed, a loan returned) goes in `updates from`: still a source for
-  `derived from`, completeness and the generated built-from list, never an arrow. Write the to-do
+  `derived from`, completeness and the generated built-from list, drawn as a dashed line and never
+  as a solid arrow. Write the to-do
   list as `view Overdue Loans To Notify from "Tool Checked Out" updates from "Loan Extended",
   "Neighbor Email Changed", "Tool Returned"`. The author chooses the triggers — `Holds To Fulfill`
   keeps two (`from "Hold Placed", "Tool Returned"`) because both put a fulfillable hold on the
   list. **Per-view check:** *which of these events is the reason this row appears? That is `from`;
   everything else is `updates from`.* The render's "Kept current by" legend is the readback: if a
-  to-do view shows more than one or two inbound arrows, the split is missing. A State View that is
+  to-do view shows more than one or two solid inbound arrows, the split is missing. A State View that is
   not a to-do list gets the same treatment — its screen's story is the event that creates the row.
 - **Write side: children belong in the parent's context** when the child's invariants are checks against
   the parent. A sub-resource schema shared across parent types is one event per parent on the parent's
@@ -402,8 +403,9 @@ drift into **CRUD laid on a timeline**; these rules stop that. Quoted lines are 
   the flow between stories (`after` thick, reads dashed and labelled by event); the full timeline is
   for `em diff` and ordering checks, not for reading. A storyline render shows only the storyline —
   nothing from outside it is drawn, so an inbound arrow you miss there is a connector on the canvas.
-  (3) **Housekeeping is not drawn** (`updates from`, above) and **continuations name only what
-  changed** (above): together these are what keeps a story's render to one line per cause. *(em
+  (3) **Housekeeping is drawn dashed** (`updates from`, above; `--hide-updates-from` leaves it
+  out) and **continuations name only what changed** (above): together these are what keeps a
+  story's render to one solid line per cause. *(em
   ruling, built on Dilger's "the line from the event that triggers it")*
 - **Outcomes are events of one slice** (Dilger: "One decision. One event. One state change."; one
   action with two outcomes is the legitimate exception): alternative events on one context in one slice

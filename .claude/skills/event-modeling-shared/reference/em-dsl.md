@@ -27,6 +27,7 @@ em render <file> --map                                                # render t
 em render <file> --full-model                                         # with --map: also write the full model's page (_full-model.html) and list it in each page's picker
 em render <file> --emit-dot                                           # print the generated DOT instead of rendering
 em render <file> --keep-empty-lanes                                   # keep the API lane even when empty
+em render <file> --hide-updates-from                                  # leave `updates from` links out of the picture (drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew
 em export <file>                                                      # export a versioned JSON snapshot of the normalized model
 em export <file> -o, --out <path>                                     # write to a file instead of stdout
 em export <file> --slice <key>                                        # export only this slice's object (pattern/fields/doc) instead of the whole model (export key, MIL-128) — refuses only if THIS slice has an error; an unrelated slice's breakage elsewhere in the model doesn't block it (see docs/cli.md)
@@ -58,6 +59,7 @@ em catalog <files> -o, --out <dir>                                    # output d
 em catalog <files> -T, --format <fmt>                                 # diagram format embedded in the catalog (svg or png)
 em catalog <files> --title <text>                                     # catalog site title
 em catalog <files> --keep-empty-lanes                                 # keep the API lane even when empty
+em catalog <files> --hide-updates-from                                # leave `updates from` links out of the picture (drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew
 em slice new <name>                                                   # scaffold a fresh slices/<key>.md doc — the 5 frontmatter keys required at `status: draft`, the `# Slice:` heading and diagram-image stub, then every template section: the generated regions (command/event/view field tables, Invariants) filled from the model with --wire (template placeholders otherwise — `em slice sync` fills them), the authored sections (Intent, Scenarios, Open Questions, ...) with placeholder bullets (see .claude/skills/event-modeling-shared/reference/slice-doc-schema.md, templates/slice.md)
 em slice new <name> --pattern <pattern>                               # slice pattern: state-change | state-view | automation | translation
 em slice new <name> --swimlane <swimlane>                             # swimlane, e.g. "Persona → Context"
@@ -175,6 +177,7 @@ em watch <file> --keep-empty-lanes                                    # keep the
 em watch <file> --serve                                               # serve a live viewer with instant push-reload (no polling)
 em watch <file> --port <n>                                            # port for --serve (default 5173)
 em watch <file> --storyline <name>                                    # GH #309 (deferred from #277): filter the live view to one storyline's subset — the same subset `em render --storyline` draws (its own slices in order, plus dimmed stub columns for what they read from outside it and the `after` end state). Whenever the model declares any storylines the viewer also offers a picker to switch to the full model or another declared storyline, live, without restarting. An unknown name errors, listing the declared storylines; requires --serve
+em watch <file> --hide-updates-from                                   # leave `updates from` links out of the picture (drawn dashed by default since 1.25.0); the "Kept current by" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew
 em validate <file>                                                    # check a model against event-modeling rules
 em validate <file> --list-issues                                      # print only open `issue` diagnostics (slice, element, line, text)
 em validate <file> --list-divergences                                 # print only accepted-divergence annotations (slice, element, line, text) — never fails the build
@@ -427,11 +430,12 @@ enum Name { member, ... }           # closed named value set, reusable from any 
 - **`updates from "Event", …`** (views only, GH #414): the subset of a view's sources that only keep a
   row current or remove it (a due date moved, an address changed, a loan returned). They are folded
   into the view's `from` for every check — `derived from`, completeness, the generated built-from
-  list — but never drawn as arrows: the diagram shows the line from the event that puts work on the
-  list, and lists the rest under "Kept current by". The author chooses the triggers: `view Holds To
-  Fulfill from "Hold Placed", "Tool Returned" updates from "Hold Collected", "Hold Cancelled"`.
-  Valid on an `again` instance too. A to-do view with more than one or two inbound arrows is missing
-  this split.
+  list — and drawn apart from them: the diagram shows a solid line from the event that puts work on
+  the list and a dashed, paler line from each of the rest, which the legend lists under "Kept current
+  by" (`--hide-updates-from` on `em render`, `em watch` and `em catalog` leaves the dashed lines
+  out). The author chooses the triggers: `view Holds To Fulfill from "Hold Placed", "Tool Returned"
+  updates from "Hold Collected", "Hold Cancelled"`. Valid on an `again` instance too. A to-do view
+  with more than one or two solid inbound arrows is missing this split.
 - **`again`** (views only): `view <Name> again [from "Event", …]` declares a later instance of an
   already-declared read model — the forward-only device for a view that evolves as later events
   land. Instances are ONE logical view: the first declaration owns the `note` binding; each

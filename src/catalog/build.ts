@@ -50,6 +50,10 @@ export interface CatalogOptions {
    *  the main one (which already gets it via the per-file compileFile call
    *  that produced `model`/`grid` in the first place). */
   keepEmptyLanes?: boolean;
+  /** `--hide-updates-from` (GH #589): leave `updates from` links out of the main diagram and
+   *  the slice diagrams built here. A slice diagram copied from an authored sibling file is
+   *  copied as it is. */
+  hideUpdatesFrom?: boolean;
 }
 
 export interface CatalogBuildResult {
@@ -95,7 +99,7 @@ export async function buildCatalog(
     // baseDir = dirname(file), same as `em render`/`em watch` — this is why note hrefs
     // embedded in the diagram still resolve correctly from the catalog's output location.
     const raw = await layoutDot(dot);
-    const mainSvg = composeSvg(raw, model, grid, dirname(file), modelDir);
+    const mainSvg = composeSvg(raw, model, grid, dirname(file), modelDir, { hideUpdatesFrom: opts.hideUpdatesFrom });
     await writeRendered(mainSvg, join(modelDir, diagramFile), format);
 
     if (refs.diagnostics.length > 0) diagnostics.push({ file, diagnostics: refs.diagnostics });
@@ -174,9 +178,10 @@ export async function buildCatalog(
         // build time on a very-many-slice model actually becomes a complaint.
         const { model: sliceModel, grid: sliceGrid, dot: sliceDot } = buildSliceDiagram(model, i, {
           keepEmptyLanes: opts.keepEmptyLanes,
+          hideUpdatesFrom: opts.hideUpdatesFrom,
         });
         const sliceRaw = await layoutDot(sliceDot);
-        const sliceSvg = composeSvg(sliceRaw, sliceModel, sliceGrid, dirname(file), slicesDir);
+        const sliceSvg = composeSvg(sliceRaw, sliceModel, sliceGrid, dirname(file), slicesDir, { hideUpdatesFrom: opts.hideUpdatesFrom });
         await writeFile(join(slicesDir, sliceDiagramFile), sliceSvg, "utf8");
       }
 

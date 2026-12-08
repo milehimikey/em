@@ -100,8 +100,8 @@ Goal: a structurally complete, **validated** model with correct patterns and swi
    `../event-modeling-shared/reference/methodology.md`, "Views as lookups"), then the
    **trigger / housekeeping split** on what is left (*which event is the reason this row appears?*
    that one stays in `from`; every event that only keeps a row current or removes it moves to
-   `updates from` — the view still reads it, the diagram no longer draws it; a to-do list with more
-   than one or two inbound arrows is missing this split; one exception: an automation's own
+   `updates from` — the view still reads it, the diagram draws it as a dashed line apart from the
+   solid trigger; a to-do list with more than one or two solid inbound arrows is missing this split; one exception: an automation's own
    outcome event happens after its to-do list's slice, so it goes on a later `view <List> again
    from "<Outcome>"` instance, and `updates from` there is a `time flows left to right` error),
    the **list-cleared check** per processor (does every outcome event that finishes the work feed

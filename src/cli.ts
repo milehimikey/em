@@ -13,7 +13,7 @@ import { NormalizedModel } from "./model/model.js";
 import { RefsResult } from "./model/refs.js";
 import { continuationOf } from "./model/continuation.js";
 import { ParseError } from "./parser/parser.js";
-import { renderDot, layoutDot, composeSvg, writeRendered, formatFromPath } from "./render/render.js";
+import { renderDot, layoutDot, composeSvg, writeRendered, formatFromPath, DrawOptions } from "./render/render.js";
 import { buildSliceDiagram } from "./render/sliceDiagram.js";
 import { resolveSliceArg, defaultSliceOut, defaultStorylineOut } from "./cli/render-inputs.js";
 import { buildStorylineDiagram, resolveStorylineArg } from "./render/storylineDiagram.js";
@@ -415,7 +415,13 @@ program
   .option("--full-model", "with --map: also write the full model's page (_full-model.html) and list it in each page's picker")
   .option("--emit-dot", "print the generated DOT instead of rendering")
   .option("--keep-empty-lanes", "keep the API lane even when empty")
+  .option(
+    "--hide-updates-from",
+    "leave `updates from` links out of the picture (drawn dashed by default since 1.25.0); the " +
+      "\"Kept current by\" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew",
+  )
   .action(async (file: string, opts) => {
+    const draw: DrawOptions = { hideUpdatesFrom: !!opts.hideUpdatesFrom };
     if (opts.map && (opts.slice !== undefined || opts.storyline !== undefined || opts.emitDot)) {
       console.error("em render: --map cannot be combined with --slice, --storyline or --emit-dot");
       process.exit(1);
@@ -471,7 +477,7 @@ program
       const rendered: MapSiteStoryline[] = [];
       for (const st of storylines) {
         const sub = buildStorylineDiagram(model, st, { keepEmptyLanes: opts.keepEmptyLanes });
-        const svg = composeSvg(await layoutDot(sub.dot), sub.model, sub.grid, dirname(file), outDir);
+        const svg = composeSvg(await layoutDot(sub.dot), sub.model, sub.grid, dirname(file), outDir, draw);
         rendered.push({ name: st.name, slug: kebabSlug(st.name), sliceCount: st.sliceIndexes.length, svg });
       }
       const site = buildMapSite({
@@ -479,7 +485,7 @@ program
         map: storylineMap(model),
         storylines: rendered,
         mapFile: basename(out),
-        fullModelSvg: opts.fullModel ? composeSvg(await layoutDot(dot), model, grid, dirname(file), outDir) : undefined,
+        fullModelSvg: opts.fullModel ? composeSvg(await layoutDot(dot), model, grid, dirname(file), outDir, draw) : undefined,
       });
       if ("error" in site) {
         console.error(site.error);
@@ -505,7 +511,7 @@ program
       await mkdir(dirname(out), { recursive: true }); // storylines/ may not exist yet
       const sub = buildStorylineDiagram(model, found.storyline, { keepEmptyLanes: opts.keepEmptyLanes });
       const raw = await layoutDot(sub.dot);
-      const svg = composeSvg(raw, sub.model, sub.grid, dirname(file), dirname(out));
+      const svg = composeSvg(raw, sub.model, sub.grid, dirname(file), dirname(out), draw);
       await writeRendered(svg, out, fmt);
       console.log(`rendered ${out}`);
       return;
@@ -522,9 +528,10 @@ program
       await mkdir(dirname(out), { recursive: true }); // slices/ may not exist yet
       const { model: sliceModel, grid: sliceGrid, dot: sliceDot } = buildSliceDiagram(model, lookup.index, {
         keepEmptyLanes: opts.keepEmptyLanes,
+        ...draw,
       });
       const raw = await layoutDot(sliceDot);
-      const svg = composeSvg(raw, sliceModel, sliceGrid, dirname(file), dirname(out));
+      const svg = composeSvg(raw, sliceModel, sliceGrid, dirname(file), dirname(out), draw);
       await writeRendered(svg, out, fmt);
       console.log(`rendered ${out}`);
       return;
@@ -532,7 +539,7 @@ program
 
     const out = opts.out ?? defaultOut(file, opts.format ?? "svg");
     const fmt = opts.format ?? formatFromPath(out);
-    await renderDot(dot, model, grid, out, fmt, dirname(file));
+    await renderDot(dot, model, grid, out, fmt, dirname(file), draw);
     console.log(`rendered ${out}`);
   });
 
@@ -847,10 +854,15 @@ program
   .option("-T, --format <fmt>", "diagram format embedded in the catalog (svg or png)", "svg")
   .option("--title <text>", "catalog site title", "Event Model Catalog")
   .option("--keep-empty-lanes", "keep the API lane even when empty")
+  .option(
+    "--hide-updates-from",
+    "leave `updates from` links out of the picture (drawn dashed by default since 1.25.0); the " +
+      "\"Kept current by\" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew",
+  )
   .action(
     async (
       files: string[],
-      opts: { out: string; format: string; title: string; keepEmptyLanes?: boolean },
+      opts: { out: string; format: string; title: string; keepEmptyLanes?: boolean; hideUpdatesFrom?: boolean },
     ) => {
       const plan = planCatalogArgs(opts);
       if ("error" in plan) {
@@ -883,6 +895,7 @@ program
         format: plan.format,
         title: opts.title,
         keepEmptyLanes: opts.keepEmptyLanes,
+        hideUpdatesFrom: !!opts.hideUpdatesFrom,
       });
       for (const d of result.diagnostics) {
         const already = diagnosticsByFile.get(d.file) ?? [];
@@ -2712,7 +2725,13 @@ program
       "another declared storyline, live, without restarting. An unknown name errors, listing " +
       "the declared storylines; requires --serve",
   )
+  .option(
+    "--hide-updates-from",
+    "leave `updates from` links out of the picture (drawn dashed by default since 1.25.0); the " +
+      "\"Kept current by\" legend still lists them. Gives the picture em 1.21.0 to 1.24.0 drew",
+  )
   .action(async (file: string, opts) => {
+    const draw: DrawOptions = { hideUpdatesFrom: !!opts.hideUpdatesFrom };
     const out = opts.out ?? defaultOut(file, opts.format ?? "svg");
     const fmt = opts.format ?? formatFromPath(out);
     if (opts.storyline !== undefined && !opts.serve) {
@@ -2775,7 +2794,7 @@ program
           // offer it regardless of whether --storyline was passed.
           const fullRaw = await layoutDot(dot);
           const fullSvg = embedStorylinePicker(
-            composeSvg(fullRaw, model, grid, baseDir, outDir),
+            composeSvg(fullRaw, model, grid, baseDir, outDir, draw),
             storylineVariants(model, outFile, liveFile),
           );
           await writeRendered(fullSvg, out, "svg");
@@ -2791,7 +2810,7 @@ program
             const subFile = storylineFileFor(st.name);
             const subRaw = await layoutDot(sub.dot);
             const subSvg = embedStorylinePicker(
-              composeSvg(subRaw, sub.model, sub.grid, baseDir, outDir),
+              composeSvg(subRaw, sub.model, sub.grid, baseDir, outDir, draw),
               storylineVariants(model, outFile, subFile),
             );
             await writeRendered(subSvg, join(outDir, subFile), "svg");
@@ -2806,7 +2825,7 @@ program
           hasStorylines = frames.length > 0;
           canvas = hasStorylines ? buildStorylineMapHtml(model, frames, storylineMap(model), { live: true }) : undefined;
         } else {
-          await renderDot(dot, model, grid, out, fmt, dirname(file));
+          await renderDot(dot, model, grid, out, fmt, dirname(file), draw);
         }
         console.log(`rendered ${out} (${Date.now() - started}ms)`);
         server?.notify();
