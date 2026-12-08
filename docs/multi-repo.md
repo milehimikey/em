@@ -120,6 +120,10 @@ merge belong to whatever drives it: the engagement skill, or your own harness
 **One em pin, in the model's repository.** A code repository carries no `em` version of its
 own ([ci.md](ci.md#a-code-repository-run-em-at-the-models-pin)).
 
+**The scheduled conformance job checks out the code repositories.** `em ci init` generates one
+checkout per repository the code map resolves to. Private repositories need one secret,
+`EM_REPOS_TOKEN` ([ci.md](ci.md#when-the-models-code-is-in-other-repositories)).
+
 ## Two kinds of revision, and which repository each belongs to
 
 Once code is in several repositories, a slice doc records commits of more than one. They are
@@ -152,8 +156,7 @@ What "works" means for each layout, as the test suite checks it:
 
 ## Not in this release
 
-- `em ci init` does not generate a workflow for a code repository, and the generated conformance
-  workflow checks out only the model's repository. Write those jobs by hand
+- `em ci init` does not generate a workflow for a code repository. Write that job by hand
   ([ci.md](ci.md#a-code-repository-run-em-at-the-models-pin)).
 - For models in separate repositories (layout 5), `em system codeowners` and `em system scope`
   read one repository's CODEOWNERS and one repository's diff.

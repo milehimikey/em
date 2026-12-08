@@ -32,6 +32,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CI_REPOS_DIR, type RepoCheckout } from "../src/cli/ciCheckouts.js";
+import { createMultiRepoProject, type MultiRepoProject } from "./helpers/multiRepoProject.js";
+import { rmTemp } from "./helpers/rmTemp.js";
 
 // MIL-205: the `em ci init <system.yaml>` CLI tests below spawn the real CLI (several spawns each,
 // ~5-6 s cold on a GitHub runner), past vitest's 5 s default. File-level timeout, as test/cli.test.ts.
@@ -154,6 +157,105 @@ describe("buildConformWorkflowFile", () => {
   it("defaults MODEL_DIR to '.' for a model file at the repo root", () => {
     const rootContent = buildConformWorkflowFile("model.em", "1.9.0");
     expect(rootContent).toContain("MODEL_DIR: .");
+  });
+});
+
+// ---- GH #616: the conformance job checks out the repositories the code map resolves to ----
+
+const repoAt = (id: string, remote = `git@github.com:acme/${id}.git`): RepoCheckout => ({ id, remote, path: `${CI_REPOS_DIR}/${id}` });
+const CODE_REPOS: RepoCheckout[] = [repoAt("checkout-svc"), repoAt("storefront-web")];
+const CODE_REPOS_WITH_OTHER_HOST: RepoCheckout[] = [...CODE_REPOS, repoAt("legacy", "git@gitlab.example.com:acme/legacy.git")];
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "ci-init");
+const TWO_MODELS: CiModel[] = [
+  { key: "checkout", path: "models/checkout/checkout.em" },
+  { key: "fulfillment", path: "models/fulfillment/fulfillment.em" },
+];
+
+describe("em-conform.yml and code repositories (GH #616)", () => {
+  type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown> };
+  const stepsOf = (content: string) => (parseYaml(content) as { jobs: { conform: { steps: Step[] } } }).jobs.conform.steps;
+
+  // The fixtures were written by em 1.24.0, before the job knew about code repositories.
+  it("no code repositories: the single-model workflow is what 1.24.0 generated, byte for byte", () => {
+    expect(buildConformWorkflowFile("orders/orders.em", "1.24.0")).toBe(readFileSync(join(FIXTURES, "em-conform.single.yml"), "utf8"));
+    expect(buildConformWorkflowFile("orders/orders.em", "1.24.0", true)).toBe(readFileSync(join(FIXTURES, "em-conform.single-plugin.yml"), "utf8"));
+    expect(buildConformWorkflowFile("orders/orders.em", "1.24.0", false, [])).toBe(readFileSync(join(FIXTURES, "em-conform.single.yml"), "utf8"));
+  });
+
+  it("no code repositories: the multi-model workflow is what 1.24.0 generated, byte for byte", () => {
+    expect(buildConformWorkflowFileMulti("system.yaml", TWO_MODELS, "1.24.0")).toBe(readFileSync(join(FIXTURES, "em-conform.multi.yml"), "utf8"));
+    expect(buildConformWorkflowFileMulti("system.yaml", TWO_MODELS, "1.24.0", true)).toBe(readFileSync(join(FIXTURES, "em-conform.multi-plugin.yml"), "utf8"));
+    expect(buildConformWorkflowFileMulti("system.yaml", TWO_MODELS, "1.24.0", false, [])).toBe(readFileSync(join(FIXTURES, "em-conform.multi.yml"), "utf8"));
+  });
+
+  it("with code repositories: one checkout each after the model's own, then the mapping file; nothing else moves", () => {
+    const plain = buildConformWorkflowFile("orders/orders.em", "1.24.0");
+    const withRepos = buildConformWorkflowFile("orders/orders.em", "1.24.0", false, CODE_REPOS);
+    const steps = stepsOf(withRepos);
+    expect(steps.map((s) => s.name ?? s.uses)).toEqual([
+      "actions/checkout@v4",
+      "Check out checkout-svc",
+      "Check out storefront-web",
+      "Map each repo id to its checkout",
+      "actions/setup-node@v4",
+      "Note reports already present",
+      "Run conform phase",
+      "Post report",
+    ]);
+    // The model's repository stays at the workspace root: its checkout takes no `path`.
+    expect(steps[0]).toEqual({ uses: "actions/checkout@v4" });
+    expect(steps[1].with).toEqual({
+      repository: "acme/checkout-svc",
+      path: ".em/repos/checkout-svc",
+      token: "${{ secrets.EM_REPOS_TOKEN || github.token }}",
+      "fetch-depth": 0,
+      "persist-credentials": false,
+    });
+    expect(steps[3].run).toContain("'  checkout-svc: .em/repos/checkout-svc'");
+    expect(steps[3].run).toContain("> .em/repos.local.yaml");
+    // Every other step is the one a project with no code repositories gets.
+    const others = (all: Step[]) => all.filter((s) => !/^(Check out |Map each repo id)/.test(s.name ?? ""));
+    expect(others(steps)).toEqual(stepsOf(plain));
+    // Removing the added lines gives back the plain file exactly.
+    const added = withRepos.slice(withRepos.indexOf("      # Other repositories"), withRepos.indexOf("      - uses: actions/setup-node@v4"));
+    expect(withRepos.replace(added, "")).toBe(plain);
+  });
+
+  it("the multi-model form checks the same repositories out in every matrix entry", () => {
+    const steps = stepsOf(buildConformWorkflowFileMulti("system.yaml", TWO_MODELS, "1.24.0", false, CODE_REPOS));
+    expect(steps.filter((s) => typeof s.with?.repository === "string").map((s) => s.with!.repository)).toEqual(["acme/checkout-svc", "acme/storefront-web"]);
+    const body = conformManagedBodyMulti(TWO_MODELS, "1.24.0", false, CODE_REPOS);
+    // The block still names its model directories, so block identity is unaffected.
+    expect(managedBlockModels(CONFORM_WORKFLOW_MARKER, body)).toEqual(["models/checkout", "models/fulfillment"]);
+    expect(managedBlockModels(CONFORM_WORKFLOW_MARKER, conformManagedBody("orders/orders.em", "1.24.0", false, CODE_REPOS))).toEqual(["orders"]);
+  });
+
+  it("a remote that is not on github.com is a commented placeholder, and is still mapped", () => {
+    const content = buildConformWorkflowFile("orders/orders.em", "1.24.0", false, CODE_REPOS_WITH_OTHER_HOST);
+    const steps = stepsOf(content);
+    expect(steps.some((s) => s.name === "Check out legacy")).toBe(false);
+    expect(content).toContain('      # repo "legacy" (git@gitlab.example.com:acme/legacy.git) is not on github.com');
+    expect(content).toContain("      # - name: Check out legacy");
+    expect(steps.find((s) => s.name === "Map each repo id to its checkout")!.run).toContain("'  legacy: .em/repos/legacy'");
+  });
+
+  it("is a pure function of its arguments, and a changed set of repositories is a stale block", () => {
+    expect(buildConformWorkflowFile("orders/orders.em", "1.24.0", false, CODE_REPOS)).toBe(buildConformWorkflowFile("orders/orders.em", "1.24.0", false, [...CODE_REPOS]));
+    const dir = mkdtempSync(join(tmpdir(), "em-ci-conform-repos-"));
+    try {
+      const path = join(dir, "em-conform.yml");
+      const plan = (repos: RepoCheckout[]) =>
+        planCiFile(path, buildConformWorkflowFile("orders/orders.em", "1.24.0", false, repos), conformManagedBody("orders/orders.em", "1.24.0", false, repos), CONFORM_WORKFLOW_MARKER, false);
+      applyCiFile(path, plan([]));
+      // A 1.24.0 block in a project that has code repositories: stale, refreshed in place.
+      expect(plan(CODE_REPOS).kind).toBe("stale");
+      applyCiFile(path, plan(CODE_REPOS));
+      expect(plan(CODE_REPOS).kind).toBe("ok");
+      expect(plan([CODE_REPOS[0]]).kind).toBe("stale");
+      expect(plan([]).kind).toBe("stale");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -300,6 +402,9 @@ const generatedFiles: Array<[string, string]> = [
   // MIL-231: the plugin variants go through every lint below too.
   ["em-conform.yml (plugin)", buildConformWorkflowFile("orders/orders.em", "1.14.0", true)],
   ["em-conform.yml (multi-model, plugin)", buildConformWorkflowFileMulti("system.yaml", SYSTEM_MODELS, "1.14.0", true)],
+  // GH #616: so do the variants that check out code repositories, placeholder included.
+  ["em-conform.yml (code repositories)", buildConformWorkflowFile("orders/orders.em", "1.24.0", false, CODE_REPOS_WITH_OTHER_HOST)],
+  ["em-conform.yml (multi-model, code repositories)", buildConformWorkflowFileMulti("system.yaml", SYSTEM_MODELS, "1.24.0", true, CODE_REPOS_WITH_OTHER_HOST)],
 ];
 
 describe("generated workflows are lint-clean (MIL-256, #173)", () => {
@@ -695,6 +800,142 @@ describe("em ci init <system.yaml> (CLI, MIL-233)", () => {
     const bad = em(["ci", "init", "system.yaml"], dir);
     expect(bad.status).toBe(1);
     expect(bad.stderr).toContain("em ci init:");
+  });
+});
+
+// ---- GH #616: end to end through the CLI, in a project whose code is in other repositories ----
+
+describe("em ci init and code repositories (CLI, GH #616)", () => {
+  const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const TSX = join(ROOT, "node_modules", "tsx", "dist", "cli.mjs");
+  const CLI = join(ROOT, "src", "cli.ts");
+  const VERSION = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string }).version;
+  const em = (args: string[], cwd: string) => {
+    const r = spawnSync(process.execPath, [TSX, CLI, ...args], { cwd, encoding: "utf8", env: { ...process.env, EM_SKIP_VERSION_PIN: "1" } });
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  /** A 1.24.0 fixture as the em under test would write it: only the version differs. */
+  const fixture = (name: string) => readFileSync(join(FIXTURES, name), "utf8").split("1.24.0").join(VERSION);
+  const MAP = 'codeMapSchemaVersion: "1.0"\ndefault: {repo: shop-service}\npersonas:\n  Customer: {repo: shop-web}\n  Staff: {repo: shop-web}\n';
+  const system = (repos: string) => `systemSchemaVersion: "2.1"\nname: Shop\nrepos:\n${repos}models:\n  shop: {source: shop/shop.em}\n`;
+  const conformOf = (dir: string) => readFileSync(join(dir, ".github", "workflows", "em-conform.yml"), "utf8");
+  const repositories = (dir: string) => [...conformOf(dir).matchAll(/^ {10}repository: (.+)$/gm)].map((m) => m[1]);
+
+  let p: MultiRepoProject | null = null;
+  let dir: string | null = null;
+  afterEach(() => {
+    if (p) rmTemp(p.base);
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    p = null;
+    dir = null;
+  });
+
+  it("a project with no `repos:` gets the 1.24.0 conformance workflow byte for byte: single-model form", () => {
+    dir = mkdtempSync(join(tmpdir(), "em-ci-no-repos-"));
+    // No manifest at all; a 2.0 manifest; a 2.1 manifest with no `repos:`; `repos:` but no code map.
+    const manifests = [
+      null,
+      'systemSchemaVersion: "2.0"\nname: S\nmodels:\n  orders: {source: orders/orders.em}\n',
+      'systemSchemaVersion: "2.1"\nname: S\nmodels:\n  orders: {source: orders/orders.em}\n',
+      'systemSchemaVersion: "2.1"\nname: S\nrepos:\n  svc: {remote: "git@github.com:acme/svc.git"}\nmodels:\n  orders: {source: orders/orders.em}\n',
+    ];
+    for (const manifest of manifests) {
+      rmSync(join(dir, ".github"), { recursive: true, force: true });
+      rmSync(join(dir, "system.yaml"), { force: true });
+      if (manifest !== null) writeFileSync(join(dir, "system.yaml"), manifest, "utf8");
+      const r = em(["ci", "init", "orders/orders.em"], dir);
+      expect(r.status, String(manifest)).toBe(0);
+      expect(r.stderr, String(manifest)).toBe("");
+      expect(conformOf(dir), String(manifest)).toBe(fixture("em-conform.single.yml"));
+    }
+  });
+
+  it("a project with no `repos:` gets the 1.24.0 conformance workflow byte for byte: multi-model form", () => {
+    dir = mkdtempSync(join(tmpdir(), "em-ci-no-repos-multi-"));
+    const models = "models:\n  checkout:\n    source: models/checkout/checkout.em\n  fulfillment:\n    source: models/fulfillment/fulfillment.em\n";
+    for (const head of ['systemSchemaVersion: "2.0"\nname: S\n', 'systemSchemaVersion: "2.1"\nname: S\nrepos:\n  svc: {remote: "git@github.com:acme/svc.git"}\n']) {
+      rmSync(join(dir, ".github"), { recursive: true, force: true });
+      writeFileSync(join(dir, "system.yaml"), head + models, "utf8");
+      const r = em(["ci", "init", "system.yaml"], dir);
+      expect(r.status, head).toBe(0);
+      expect(r.stderr, head).toBe("");
+      expect(conformOf(dir), head).toBe(fixture("em-conform.multi.yml"));
+    }
+  });
+
+  it("checks out every repository the code map resolves to, from the model or from the manifest; --check is clean", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service", "never-placed"], MAP);
+    const r = em(["ci", "init", "shop/shop.em"], p.modelRepo);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe("");
+    // `never-placed` is declared under `repos:` and nothing lives in it.
+    expect(repositories(p.modelRepo)).toEqual(["acme/shop-service", "acme/shop-web"]);
+    expect(em(["ci", "init", "shop/shop.em", "--check"], p.modelRepo)).toMatchObject({ status: 0 });
+    expect(em(["ci", "init", "shop/shop.em"], p.modelRepo).stdout).toContain("em-conform.yml already up to date");
+
+    rmSync(join(p.modelRepo, ".github"), { recursive: true });
+    expect(em(["ci", "init", "system.yaml"], p.modelRepo).status).toBe(0);
+    expect(repositories(p.modelRepo)).toEqual(["acme/shop-service", "acme/shop-web"]);
+    expect(conformOf(p.modelRepo)).toContain('- "shop"');
+    expect(em(["ci", "init", ".", "--check"], p.modelRepo)).toMatchObject({ status: 0 });
+  });
+
+  it("--check reports drift when the code map or `repos:` changes; a deferred repository is skipped", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service"], MAP);
+    em(["ci", "init", "shop/shop.em"], p.modelRepo);
+    const before = conformOf(p.modelRepo);
+
+    // The code map stops placing anything in shop-web.
+    p.setCodeMap('codeMapSchemaVersion: "1.0"\ndefault: {repo: shop-service}\npersonas:\n  Customer: {repo: shop-service}\n  Staff: {repo: shop-service}\n');
+    const mapChanged = em(["ci", "init", "shop/shop.em", "--check"], p.modelRepo);
+    expect(mapChanged.status).toBe(1);
+    expect(mapChanged.stdout).toContain("em-conform.yml");
+    expect(mapChanged.stdout).toMatch(/stale: .*em-conform\.yml/);
+    expect(mapChanged.stdout).toMatch(/ok: .*em-ci\.yml/);
+    expect(conformOf(p.modelRepo)).toBe(before);
+
+    // `repos:` marks shop-web as not built yet (GH #587).
+    p.setCodeMap(MAP);
+    expect(em(["ci", "init", "shop/shop.em", "--check"], p.modelRepo).status).toBe(0);
+    writeFileSync(
+      join(p.modelRepo, "system.yaml"),
+      system('  shop-web: {remote: "git@github.com:acme/shop-web.git", deferred: true}\n  shop-service: {remote: "git@github.com:acme/shop-service.git"}\n'),
+    );
+    expect(em(["ci", "init", "shop/shop.em", "--check"], p.modelRepo).status).toBe(1);
+    expect(em(["ci", "init", "shop/shop.em"], p.modelRepo).stdout).toMatch(/updated .*em-conform\.yml/);
+    expect(repositories(p.modelRepo)).toEqual(["acme/shop-service"]);
+    expect(conformOf(p.modelRepo)).not.toContain("shop-web");
+
+    // A remote that moves is a different checkout.
+    writeFileSync(join(p.modelRepo, "system.yaml"), system('  shop-web: {remote: "git@github.com:acme/shop-web.git", deferred: true}\n  shop-service: {remote: "https://github.com/other/shop-api"}\n'));
+    expect(em(["ci", "init", "shop/shop.em", "--check"], p.modelRepo).status).toBe(1);
+    em(["ci", "init", "shop/shop.em"], p.modelRepo);
+    expect(repositories(p.modelRepo)).toEqual(["other/shop-api"]);
+  });
+
+  it("a remote that is not on github.com: a warning, a commented placeholder, no guessed checkout", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service"], MAP);
+    writeFileSync(
+      join(p.modelRepo, "system.yaml"),
+      system('  shop-web: {remote: "git@gitlab.example.com:acme/shop-web.git"}\n  shop-service: {remote: "git@github.com:acme/shop-service.git"}\n'),
+    );
+    const r = em(["ci", "init", "shop/shop.em"], p.modelRepo);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain(
+      `warn: em ci init: repo "shop-web" (git@gitlab.example.com:acme/shop-web.git) is not on github.com - ${join(".github", "workflows", "em-conform.yml")} has a commented placeholder`,
+    );
+    expect(repositories(p.modelRepo)).toEqual(["acme/shop-service"]);
+    expect(conformOf(p.modelRepo)).toContain('      # repo "shop-web" (git@gitlab.example.com:acme/shop-web.git) is not on github.com');
+    expect(em(["ci", "init", "shop/shop.em", "--check"], p.modelRepo).status).toBe(0);
+  });
+
+  it("refuses, writing nothing, when the model's repositories cannot be worked out", () => {
+    p = createMultiRepoProject(["shop-web", "shop-service"], MAP);
+    writeFileSync(join(p.modelDir, "shop.em"), "this is not a model {");
+    const r = em(["ci", "init", "shop/shop.em"], p.modelRepo);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("em ci init: cannot work out which repositories");
+    expect(existsSync(join(p.modelRepo, ".github"))).toBe(false);
   });
 });
 

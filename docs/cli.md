@@ -5397,7 +5397,9 @@ contacts the remote.
 ### `.em/repos.local.yaml`
 
 Where a repository is checked out is a fact about one machine, so it is not committed. Write it
-by hand; nothing in `em` writes it:
+by hand; no `em` command writes it. (On a CI runner, the conformance workflow `em ci init`
+generates writes one for the checkouts it made:
+[ci.md](ci.md#when-the-models-code-is-in-other-repositories).)
 
 ```yaml
 reposLocalSchemaVersion: "1.0"   # optional
@@ -6545,6 +6547,26 @@ em ci init order-fulfillment/order-fulfillment.em
 # installed .github/workflows/em-conform.yml
 ```
 
+**Code in other repositories (since 1.25.0, GH #616).** When `system.yaml` declares `repos:` and
+the model has a [code map](code-map-schema.md), the `conform` job of `em-conform.yml` also checks
+out every repository the code map resolves to, into `.em/repos/<repo id>`, and writes the
+`.em/repos.local.yaml` that maps each id to its checkout
+([ci.md](ci.md#when-the-models-code-is-in-other-repositories)). `self` and a repository marked
+`deferred: true` get no step. Each checkout reads with
+`${{ secrets.EM_REPOS_TOKEN || github.token }}`, so private code repositories need that one
+secret. The steps are inside the managed block: `--check` reports `stale` when `repos:` or the
+code map changes the set. `em-ci.yml` does not change. Three things are printed or refused:
+
+- `warn: em ci init: repo "<id>" (<remote>) is not on github.com - <path> has a commented
+  placeholder where its checkout goes; add the clone step by hand …` (stderr, exit code
+  unaffected): the remote is on another host, so no checkout is guessed.
+- `warn: em ci init: repo "<id>" is named by a code map but is not declared under `repos:` in
+  system.yaml - no checkout generated for it` (`em validate` reports the same mistake).
+- `em ci init: cannot work out which repositories <model>'s code is in: …` (exit 1, nothing
+  written): the model has errors, or its `code-map.yaml` or the `system.yaml` above it is
+  invalid. Only a model with `repos:` and a code map is compiled; any other project is handled
+  as before, and its workflow is byte-identical.
+
 **Same install discipline as `em skill install`/`em slice index`:**
 
 - **Marker-delimited.** Each file's job list sits between `# GENERATED:em-ci:start` /
@@ -6739,7 +6761,10 @@ The mechanical steps, in this fixed order:
 6. **`ci-block`** — refreshes the `GENERATED:em-ci`/`GENERATED:em-conform` blocks via `em ci
    init`'s own plan/apply, reusing whatever `<model>`/`--tests` arguments the existing
    `em-ci.yml` was generated with. Only touches a file that already carries the markers — never
-   creates a workflow the repo didn't ask for. Directly after it, **`api-contract-missing`**
+   creates a workflow the repo didn't ask for. For a model whose code is in other repositories
+   it adds the code-repository checkouts to the conformance block as `em ci init` does (GH #616),
+   reports a remote that is not on github.com as a note, and is not applicable (saying why)
+   while the model's repositories cannot be worked out. Directly after it, **`api-contract-missing`**
    (1.18.1, GH #331) generates `contracts/<model key>.tsp` (the same generator as `em api
    generate`) for each model whose `api-check` job has no contract, as its own commit.
 7. **`constitution`** — scaffolds `constitution.md` (MIL-202, draft, unratified) when it's absent

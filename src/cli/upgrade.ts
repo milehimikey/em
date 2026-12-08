@@ -61,6 +61,7 @@ import {
   CI_WORKFLOW_MARKER,
   CONFORM_WORKFLOW_MARKER,
 } from "./ciInit.js";
+import { conformRepoCheckouts, isGithubRemote, nonGithubRemoteWarning, RepoCheckout } from "./ciCheckouts.js";
 import { findSpecifyRoot, locateConstitution } from "./status.js";
 import { scaffoldConstitution, scaffoldStateFile } from "../templates.js";
 import { loadStateFile, parseState, setEmVersion, ensureOptionalBullets, resolveStateFilePath } from "./stateFile.js";
@@ -450,13 +451,18 @@ function extractCiInitArgs(emCiContent: string, repoRoot: string): CiInitArgsRes
   return { args: { ...base, models: loaded.models } };
 }
 
-function ciBlockFiles(args: CiInitArgs, ctx: UpgradeContext): { ci: [string, string]; conform: [string, string] } {
+/** GH #616: the repositories the conformance job checks out, worked out as `em ci init` does. */
+function ciBlockRepos(args: CiInitArgs, ctx: UpgradeContext): ReturnType<typeof conformRepoCheckouts> {
+  return conformRepoCheckouts((args.models ? args.models.map((m) => m.path) : [args.model]).map((p) => resolve(ctx.repoRoot, p)));
+}
+
+function ciBlockFiles(args: CiInitArgs, ctx: UpgradeContext, repos: readonly RepoCheckout[]): { ci: [string, string]; conform: [string, string] } {
   // MIL-231: same plugin signal `em ci init` uses, so the two never disagree about the conform lines.
   const usePlugin = detectPlugin(ctx.repoRoot) !== null;
   if (args.models) {
     return {
       ci: [buildCiWorkflowFileMulti(SYSTEM_MANIFEST_ARG, args.models, args.testsDir, ctx.installedVersion), ciManagedBodyMulti(args.models, args.testsDir, ctx.installedVersion)],
-      conform: [buildConformWorkflowFileMulti(SYSTEM_MANIFEST_ARG, args.models, ctx.installedVersion, usePlugin), conformManagedBodyMulti(args.models, ctx.installedVersion, usePlugin)],
+      conform: [buildConformWorkflowFileMulti(SYSTEM_MANIFEST_ARG, args.models, ctx.installedVersion, usePlugin, repos), conformManagedBodyMulti(args.models, ctx.installedVersion, usePlugin, repos)],
     };
   }
   return {
@@ -464,7 +470,7 @@ function ciBlockFiles(args: CiInitArgs, ctx: UpgradeContext): { ci: [string, str
       buildCiWorkflowFile(args.model, args.testsDir, ctx.installedVersion, findRosterAbove(dirname(resolve(ctx.repoRoot, args.model))) !== null),
       ciManagedBody(args.model, args.testsDir, ctx.installedVersion, findRosterAbove(dirname(resolve(ctx.repoRoot, args.model))) !== null),
     ],
-    conform: [buildConformWorkflowFile(args.model, ctx.installedVersion, usePlugin), conformManagedBody(args.model, ctx.installedVersion, usePlugin)],
+    conform: [buildConformWorkflowFile(args.model, ctx.installedVersion, usePlugin, repos), conformManagedBody(args.model, ctx.installedVersion, usePlugin, repos)],
   };
 }
 
@@ -472,7 +478,7 @@ function ciBlockFiles(args: CiInitArgs, ctx: UpgradeContext): { ci: [string, str
  *  patches the managed block of a file that already exists, so this never reaches disk there. */
 const SYSTEM_MANIFEST_ARG = "system.yaml";
 
-function ciBlockPlans(ctx: UpgradeContext): { ciPath: string; ciStale: boolean; pathsOnly?: boolean; conformPath: string; conformStale: boolean; args: CiInitArgs | null; blocked?: string } {
+function ciBlockPlans(ctx: UpgradeContext): { ciPath: string; ciStale: boolean; pathsOnly?: boolean; conformPath: string; conformStale: boolean; args: CiInitArgs | null; blocked?: string; repos?: RepoCheckout[] } {
   const ciPath = ciWorkflowPath(ctx.repoRoot);
   const conformPath = conformWorkflowPath(ctx.repoRoot);
   if (!existsSync(ciPath)) return { ciPath, ciStale: false, conformPath, conformStale: false, args: null };
@@ -480,7 +486,14 @@ function ciBlockPlans(ctx: UpgradeContext): { ciPath: string; ciStale: boolean; 
   if (!extracted.args) return { ciPath, ciStale: false, conformPath, conformStale: false, args: null, blocked: "blocked" in extracted ? extracted.blocked : undefined };
   const args = extracted.args;
   const multi = args.models !== null;
-  const files = ciBlockFiles(args, ctx);
+  // GH #616: only a conformance workflow needs the code repositories, so a project with none is
+  // never held up by a model that does not compile.
+  const found = existsSync(conformPath) ? ciBlockRepos(args, ctx) : null;
+  if (found !== null && !found.ok) {
+    return { ciPath, ciStale: false, conformPath, conformStale: false, args: null, blocked: `${found.message}, or run \`em ci init\` by hand` };
+  }
+  const repos = found?.checkouts ?? [];
+  const files = ciBlockFiles(args, ctx, repos);
 
   const ciStatus = planCiFile(ciPath, files.ci[0], files.ci[1], CI_WORKFLOW_MARKER, false, multi);
   // GH #346: the `on:` paths live outside the managed block; refresh them when still the pre-1.19 list.
@@ -493,7 +506,7 @@ function ciBlockPlans(ctx: UpgradeContext): { ciPath: string; ciStale: boolean; 
     const conformStatus = planCiFile(conformPath, files.conform[0], files.conform[1], CONFORM_WORKFLOW_MARKER, false, multi);
     conformStale = conformStatus.kind === "stale";
   }
-  return { ciPath, ciStale, pathsOnly: pathsStale && ciStatus.kind === "ok", conformPath, conformStale, args };
+  return { ciPath, ciStale, pathsOnly: pathsStale && ciStatus.kind === "ok", conformPath, conformStale, args, repos };
 }
 
 function detectCiBlock(ctx: UpgradeContext): StepDetection {
@@ -507,11 +520,12 @@ function detectCiBlock(ctx: UpgradeContext): StepDetection {
 }
 
 function applyCiBlock(ctx: UpgradeContext): StepApplyOutcome {
-  const { ciPath, ciStale, conformPath, conformStale, args } = ciBlockPlans(ctx);
+  const { ciPath, ciStale, conformPath, conformStale, args, repos = [] } = ciBlockPlans(ctx);
   if (!args || (!ciStale && !conformStale)) return { ok: false, message: "nothing to refresh" };
   const multi = args.models !== null;
-  const files = ciBlockFiles(args, ctx);
+  const files = ciBlockFiles(args, ctx, repos);
   const changedFiles: string[] = [];
+  const notes: string[] = [];
   if (ciStale) {
     applyCiFile(ciPath, planCiFile(ciPath, files.ci[0], files.ci[1], CI_WORKFLOW_MARKER, false, multi));
     applyCiPullRequestPathsRefresh(ciPath);
@@ -520,8 +534,10 @@ function applyCiBlock(ctx: UpgradeContext): StepApplyOutcome {
   if (conformStale) {
     applyCiFile(conformPath, planCiFile(conformPath, files.conform[0], files.conform[1], CONFORM_WORKFLOW_MARKER, false, multi));
     changedFiles.push(conformPath);
+    // GH #616: the same warning `em ci init` prints.
+    for (const c of repos) if (!isGithubRemote(c.remote)) notes.push(nonGithubRemoteWarning(c, relative(ctx.repoRoot, conformPath)));
   }
-  return { ok: true, changedFiles };
+  return notes.length > 0 ? { ok: true, changedFiles, notes } : { ok: true, changedFiles };
 }
 
 // ---- Step 4b: api-contract-missing (GH #331) — ci-block regenerates the `api-check` job, whose

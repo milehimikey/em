@@ -227,6 +227,7 @@ import {
   CONFORM_WORKFLOW_MARKER,
   CiFileStatus,
 } from "./cli/ciInit.js";
+import { conformRepoCheckouts, isGithubRemote, nonGithubRemoteWarning, RepoCheckout } from "./cli/ciCheckouts.js";
 import { UpgradeContext, resolveRepoRoot, detectUpgrade, applyUpgrade, checkUpgrade } from "./cli/upgrade.js";
 import { buildStorylineSuggestion } from "./cli/storylineSuggest.js";
 import { planStorylineSplit } from "./cli/storylineSplit.js";
@@ -4588,7 +4589,9 @@ ci.command("init")
       "conformance cadence) — same install discipline as `em skill install`: marker-delimited, " +
       "idempotent, --check for CI self-verification (MIL-166, see docs/ci.md). Give it a " +
       "system.yaml (or its directory) instead of a model to cover every model in the system: one " +
-      "workflow, per-model jobs, a conform matrix (MIL-233)",
+      "workflow, per-model jobs, a conform matrix (MIL-233). When the model's code is in other " +
+      "repositories (system.yaml `repos:` and a code map), the conformance job also checks out each " +
+      "repository the code map resolves to, read with secrets.EM_REPOS_TOKEN or the default token (GH #616)",
   )
   .argument("<model>", "anchor .em file the coverage/ledger/slice-index/status steps point at, or a system.yaml (or a directory holding one) to cover every model in it")
   .option("--tests <dir>", "test directory the coverage/status steps scan for INV-* citations", "test")
@@ -4615,6 +4618,22 @@ ci.command("init")
     // anything else is the single-model form, unchanged.
     const isDir = existsSync(model) && statSync(model).isDirectory();
     const manifestForm = isDir || /\.ya?ml$/i.test(model);
+    // GH #616: the conformance job also checks out every repository the code map resolves to.
+    // `[]` for a project with no `repos:` or no code map, which leaves its workflow as it was.
+    const conformRepos = (modelFiles: string[]): RepoCheckout[] => {
+      const found = conformRepoCheckouts(modelFiles);
+      if (!found.ok) {
+        console.error(`em ci init: ${found.message}`);
+        process.exit(1);
+      }
+      for (const id of found.undeclared) {
+        console.error(`warn: em ci init: repo "${id}" is named by a code map but is not declared under \`repos:\` in system.yaml - no checkout generated for it`);
+      }
+      for (const c of found.checkouts) {
+        if (!isGithubRemote(c.remote)) console.error(`warn: em ci init: ${nonGithubRemoteWarning(c, relative(repoRoot, conformPath))}`);
+      }
+      return found.checkouts;
+    };
     let files: Array<[string, CiFileStatus]>;
     if (manifestForm) {
       const loaded = ciModelsFromManifest(model, repoRoot);
@@ -4622,6 +4641,7 @@ ci.command("init")
         console.error(`em ci init: ${loaded.message}`);
         process.exit(1);
       }
+      const repos = conformRepos(loaded.models.map((m) => resolve(repoRoot, m.path)));
       files = [
         [
           ciPath,
@@ -4638,8 +4658,8 @@ ci.command("init")
           conformPath,
           planCiFile(
             conformPath,
-            buildConformWorkflowFileMulti(model, loaded.models, PKG_VERSION, usePlugin),
-            conformManagedBodyMulti(loaded.models, PKG_VERSION, usePlugin),
+            buildConformWorkflowFileMulti(model, loaded.models, PKG_VERSION, usePlugin, repos),
+            conformManagedBodyMulti(loaded.models, PKG_VERSION, usePlugin, repos),
             CONFORM_WORKFLOW_MARKER,
             !!opts.force,
             true,
@@ -4647,6 +4667,7 @@ ci.command("init")
         ],
       ];
     } else {
+      const repos = conformRepos([resolve(model)]);
       files = [
         [
           ciPath,
@@ -4662,8 +4683,8 @@ ci.command("init")
           conformPath,
           planCiFile(
             conformPath,
-            buildConformWorkflowFile(model, PKG_VERSION, usePlugin),
-            conformManagedBody(model, PKG_VERSION, usePlugin),
+            buildConformWorkflowFile(model, PKG_VERSION, usePlugin, repos),
+            conformManagedBody(model, PKG_VERSION, usePlugin, repos),
             CONFORM_WORKFLOW_MARKER,
             !!opts.force,
           ),

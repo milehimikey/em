@@ -614,8 +614,127 @@ Ground rules, matching the phase's own stance (see
 - **Scope the agent's shell.** `--allowedTools` above grants `Bash` only for `em` and `git`;
   an unattended run has an API key and a full checkout in reach, so widen that list
   deliberately rather than passing a bare `Bash`.
-- If the model and code live in different repos, check both out and point the phase at the
-  code path when it asks for the target repo (the state file's `Existing system refs`).
+- If the model's code is in other repositories, the generated job checks them out: see the
+  next section.
+
+### When the model's code is in other repositories
+
+Since 1.25.0 (GH #616). When `system.yaml` declares `repos:` and the model has a
+[code map](code-map-schema.md), `em ci init` generates the conformance job with one more
+checkout per code repository, and a step that tells `em` where each one is:
+
+```yaml
+    steps:
+      - uses: actions/checkout@v4                 # the model's repository, at the workspace root
+      - name: Check out checkout-svc
+        uses: actions/checkout@v4
+        with:
+          repository: acme/checkout-svc
+          path: .em/repos/checkout-svc
+          token: ${{ secrets.EM_REPOS_TOKEN || github.token }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Map each repo id to its checkout
+        run: |
+          mkdir -p .em .git/info
+          printf '%s\n' \
+            'repos:' \
+            '  checkout-svc: .em/repos/checkout-svc' \
+            > .em/repos.local.yaml
+          printf '%s\n' '.em/repos/' '.em/repos.local.yaml' >> .git/info/exclude
+```
+
+- **Which repositories.** Every repository the model's code map places an element in
+  (`em query slices` shows the places), not every entry under `repos:`. `self` needs no step. A
+  repository marked [`deferred: true`](multi-repo.md#a-repository-built-later) is left out. In
+  the multi-model form the job checks out the repositories of all the models, in every matrix
+  entry.
+- **Where.** The model's repository stays at the workspace root, as in a project with one
+  repository, and each code repository goes to `.em/repos/<repo id>` inside it.
+  `actions/checkout` cannot write outside the workspace, so the side-by-side layout of a
+  developer's machine is not available on a runner.
+- **How `em` finds them.** The conform phase runs `em` itself, command by command, so no line of
+  the workflow can pass `--repo <id>=<path>`. The job writes
+  [`.em/repos.local.yaml`](cli.md#emreposlocalyaml) instead, which every `em` command reads and
+  which means the same thing. The last line keeps the checkouts and that file out of the model
+  repository's `git status`; nothing is committed.
+- **Whole history.** `fetch-depth: 0`, because the phase compares each repository with the
+  revision recorded for it ([cli.md](cli.md#one-revision-per-repository)).
+- **Drift.** The steps are part of the managed block. After a change to `repos:` or to the code
+  map that changes the set of repositories, `em ci init --check` reports `em-conform.yml` as
+  `stale` and `em ci init` (or `em upgrade`) rewrites it.
+- `em ci init` has to compile the model to know its repositories. When the model has errors, or
+  `system.yaml` or `code-map.yaml` is invalid, it says so and writes nothing.
+- A project with no `repos:`, or a model with no code map, gets the same workflow as before.
+
+#### The token that reads the code repositories
+
+Every generated checkout of another repository passes
+`token: ${{ secrets.EM_REPOS_TOKEN || github.token }}`: the `EM_REPOS_TOKEN` secret when the
+model's repository has one, and the workflow's own token when it does not.
+
+- **Public code repositories need no setup.** The workflow's own token reads them.
+- **Private code repositories need the secret.** The workflow's own token reads only the
+  repository the workflow runs in, so the checkout fails with `Repository not found`. Create a
+  [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+  whose repository access is the code repositories and whose only permission is **Contents:
+  Read-only**, and save it in the model's repository as the Actions secret `EM_REPOS_TOKEN`
+  (Settings, Secrets and variables, Actions). One token covers every code repository.
+- The token is not left in the checkouts (`persist-credentials: false`): the conform phase runs
+  an agent with `git` in reach, and it only reads.
+
+**An organisation: a GitHub App token instead.** A personal token belongs to one person and
+expires. An organisation can install a GitHub App with **Contents: Read-only** on the code
+repositories and mint a short-lived token in the job. `em` does not generate this; swap it in:
+
+```yaml
+      - uses: actions/create-github-app-token@v3
+        id: em-repos
+        with:
+          client-id: ${{ vars.EM_REPOS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.EM_REPOS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: Check out checkout-svc
+        uses: actions/checkout@v4
+        with:
+          repository: acme/checkout-svc
+          path: .em/repos/checkout-svc
+          token: ${{ steps.em-repos.outputs.token }}
+          fetch-depth: 0
+          persist-credentials: false
+```
+
+That edit is inside the `GENERATED:em-conform` markers, so the next `em ci init` or `em upgrade`
+would put the generated steps back. Remove the two marker lines from `em-conform.yml` to keep
+it: a workflow without its markers is yours, `em upgrade` leaves it alone, and
+`em ci init --check` reports it as `can't verify`. You then add a checkout by hand when the code
+map gains a repository.
+
+#### A repository that is not on GitHub
+
+`em` generates a checkout only for a `remote` on github.com, written as
+`git@github.com:owner/name.git`, `https://github.com/owner/name` (with or without `.git`) or
+`ssh://git@github.com/owner/name.git`. For any other remote, a GitHub Enterprise host included,
+it does not guess. `em ci init` prints
+
+```
+warn: em ci init: repo "legacy" (git@gitlab.example.com:acme/legacy.git) is not on github.com - .github/workflows/em-conform.yml has a commented placeholder where its checkout goes; add the clone step by hand (docs/ci.md#a-repository-that-is-not-on-github)
+```
+
+and the job carries a comment where the step would be:
+
+```yaml
+      # repo "legacy" (git@gitlab.example.com:acme/legacy.git) is not on github.com, so no checkout was
+      # generated for it. Until a step puts it at .em/repos/legacy, em reports its bindings
+      # as "has no checkout here". docs/ci.md#a-repository-that-is-not-on-github
+      # - name: Check out legacy
+      #   run: git clone <url with read access> .em/repos/legacy
+```
+
+The repository is already in the mapping file, so the job runs and `em` reports that one
+repository as having no checkout. To check it, replace the comment with a step that clones it to
+that path, with whatever credentials its host needs, and remove the marker lines as above so the
+step is kept.
 
 ## Ratifier roster gate (optional)
 

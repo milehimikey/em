@@ -16,10 +16,10 @@ import { rmTemp } from "./helpers/rmTemp.js";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { compile } from "../src/pipeline.js";
 import { makeMultiModelRepo, MULTI_MODEL_EXAMPLE_DIR } from "./helpers/multiModelRepo.js";
-import { CI_PR_PATHS, missingCiPullRequestPaths, refreshCiPullRequestPaths, buildCiWorkflowFile, buildCiWorkflowFileMulti, buildConformWorkflowFileMulti, conformWorkflowPath, ciWorkflowPath, type CiModel } from "../src/cli/ciInit.js";
+import { CI_PR_PATHS, missingCiPullRequestPaths, refreshCiPullRequestPaths, buildCiWorkflowFile, buildCiWorkflowFileMulti, buildConformWorkflowFile, buildConformWorkflowFileMulti, conformWorkflowPath, ciWorkflowPath, type CiModel } from "../src/cli/ciInit.js";
 import {
   UpgradeContext,
   resolveFromVersion,
@@ -492,6 +492,59 @@ describe("ci-block step — multi-model blocks (MIL-233)", () => {
     expect(step.reason).toContain("em-ci.yml covers 2 models (billing/billing.em, checkout.em) but no readable system.yaml sits at the repo root");
     applyUpgrade(ctx);
     expect(readFileSync(ciWorkflowPath(dir), "utf8")).toBe(before);
+  });
+});
+
+describe("ci-block step — code repositories in the conformance job (GH #616)", () => {
+  const CLEAN_SOURCE = 'slice "Place Order" {\n  ui Checkout @Customer\n  command Place Order\n  event Order Placed\n}\n';
+  const system = (remote: string) => `systemSchemaVersion: "2.1"\nname: S\nrepos:\n  checkout-svc: {remote: "${remote}"}\nmodels:\n  checkout: {source: checkout.em}\n`;
+
+  /** A multi-repo project whose workflows em 1.24.0 generated: current pin, no checkouts. */
+  function repoWith(remote: string, source = CLEAN_SOURCE): { dir: string; packagedSkillsRoot: string } {
+    const { dir, packagedSkillsRoot } = makeFixtureRepo({ source: CLEAN_SOURCE });
+    mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
+    writeFileSync(ciWorkflowPath(dir), buildCiWorkflowFile("checkout.em", "test", INSTALLED_VERSION));
+    writeFileSync(conformWorkflowPath(dir), buildConformWorkflowFile("checkout.em", INSTALLED_VERSION));
+    writeFileSync(join(dir, "system.yaml"), system(remote));
+    writeFileSync(join(dir, "code-map.yaml"), 'codeMapSchemaVersion: "1.0"\ndefault: {repo: checkout-svc}\n');
+    writeFileSync(join(dir, "checkout.em"), source);
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "a model whose code is in another repository");
+    return { dir, packagedSkillsRoot };
+  }
+
+  it("adds the checkouts to a conformance block generated before them, and leaves em-ci.yml alone", () => {
+    const { dir, packagedSkillsRoot } = repoWith("git@github.com:acme/checkout-svc.git");
+    const ciBefore = readFileSync(ciWorkflowPath(dir), "utf8");
+    const ctx = makeCtx(dir, packagedSkillsRoot, CLEAN_SOURCE);
+    expect(detectUpgrade(ctx).steps.find((s) => s.id === "ci-block")).toMatchObject({ applicable: true, reason: "generated CI block(s) are stale" });
+    const result = applyUpgrade(ctx);
+    expect(result.ok).toBe(true);
+    const applied = result.ok ? result.applied.find((s) => s.id === "ci-block") : undefined;
+    // Only the conformance workflow: em-ci.yml already matched.
+    expect(applied?.changedFiles.map((f) => basename(f))).toEqual(["em-conform.yml"]);
+    expect(applied?.notes).toBeUndefined();
+    const conform = readFileSync(conformWorkflowPath(dir), "utf8");
+    expect(conform).toContain("          repository: acme/checkout-svc\n          path: .em/repos/checkout-svc\n");
+    expect(readFileSync(ciWorkflowPath(dir), "utf8")).toBe(ciBefore);
+    expect(detectUpgrade(makeCtx(dir, packagedSkillsRoot, CLEAN_SOURCE)).steps.find((s) => s.id === "ci-block")!.applicable).toBe(false);
+  });
+
+  it("carries the warning for a remote that is not on github.com as a note of the step", () => {
+    const { dir, packagedSkillsRoot } = repoWith("git@gitlab.example.com:acme/checkout-svc.git");
+    const result = applyUpgrade(makeCtx(dir, packagedSkillsRoot, CLEAN_SOURCE));
+    const applied = result.ok ? result.applied.find((s) => s.id === "ci-block") : undefined;
+    expect(applied?.notes?.[0]).toContain('repo "checkout-svc" (git@gitlab.example.com:acme/checkout-svc.git) is not on github.com');
+    expect(readFileSync(conformWorkflowPath(dir), "utf8")).toContain("      # - name: Check out checkout-svc");
+  });
+
+  it("is not applicable, with the reason, while the model's repositories cannot be worked out", () => {
+    const { dir, packagedSkillsRoot } = repoWith("git@github.com:acme/checkout-svc.git", "this is not a model {");
+    const before = readFileSync(conformWorkflowPath(dir), "utf8");
+    const step = detectUpgrade(makeCtx(dir, packagedSkillsRoot, CLEAN_SOURCE)).steps.find((s) => s.id === "ci-block")!;
+    expect(step.applicable).toBe(false);
+    expect(step.reason).toContain("cannot work out which repositories");
+    expect(readFileSync(conformWorkflowPath(dir), "utf8")).toBe(before);
   });
 });
 
