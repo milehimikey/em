@@ -653,9 +653,11 @@ storyline "Main" {
     const nodes = (svg: string) => svg.match(/<g id="node\d+" class="node"[\s\S]*?<\/g>/g) ?? [];
     const edges = (svg: string) => (/<g class="em-edges">([\s\S]*?)<\/g>/.exec(svg)![1].match(/<path\b[^>]*\/>/g) ?? []);
     const legendText = (svg: string) =>
+      // The text between the tags of each <text> element, read out (not stripped by replace).
       (/<g class="em-note-legend">([\s\S]*?)<\/g>/.exec(svg)?.[1] ?? "")
-        .replace(/<\/text>/g, "\n")
-        .replace(/<[^>]+>/g, "")
+        .split("</text>")
+        .map((chunk) => [...`${chunk}<`.matchAll(/>([^<>]*)</g)].map((m) => m[1]).join(""))
+        .join("\n")
         .trim()
         .split("\n");
 
