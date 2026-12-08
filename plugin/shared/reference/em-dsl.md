@@ -993,6 +993,7 @@ not the prose above has caught up yet. `--slice-ready <key>`-only codes are excl
 | `code-map-element-unplaced` | error | Element has no place | Add the element under `elements:` in `code-map.yaml`, map its persona or context, or give the map a `default:` (the state file's `Code roots:` also serves as one). |
 | `code-map-invalid` | error | Code map invalid | Fix `code-map.yaml`: `codeMapSchemaVersion: "1.0"` and at least one of `default`, `personas`, `contexts`, `elements`, each entry a `{ repo, root }` place (docs/code-map-schema.md). |
 | `code-map-persona-unmapped` | warning | A persona's ui falls to the default place | Add the persona under `personas:` in code-map.yaml, naming the default place if that is where its screens belong. |
+| `code-map-reaction-apart` | warning | A reaction is placed apart from the command it issues | Add the translation or processor under `elements:` in code-map.yaml, naming the place where it runs: the place it has now, or its command's. |
 | `code-map-unknown-context` | error | Code map names an unknown context | Use a context the model declares, spelled as in the model, or remove the entry. |
 | `code-map-unknown-element` | error | Code map override names a missing element | Key the override by the element's export ref (`<slice-key>/<kind>.<slug>`, as `em refs` prints it), or remove it. |
 | `code-map-unknown-persona` | error | Code map names an unknown persona | Use a persona the model declares, spelled as in the model, or remove the entry. |

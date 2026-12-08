@@ -15,3 +15,11 @@ personas:
 # Everything else routes by context: the Payments context is its own service.
 contexts:
   Payments: { repo: payments-svc, root: src/payments }
+
+# One element, by its ref. The Charge Card processor reads the Orders To Charge list, so it is
+# placed with that list in the checkout service, and the command it issues is in payments-svc.
+# That is where it runs, and this entry says so: with no entry, the same placement comes with a
+# warning (`code-map-reaction-apart`), because a connector that reads a list over HTTP belongs
+# beside its command instead.
+elements:
+  take-payment/processor.charge-card: { repo: checkout-svc, root: src/orders }

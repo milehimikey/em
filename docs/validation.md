@@ -847,10 +847,11 @@ repository never sees these.
 | `code-map-unknown-context` | error | A `contexts:` key is not a context the model declares | Spell it as the model does, or remove the entry |
 | `code-map-unknown-element` | error | An `elements:` key is not an element ref of the model | Key it by the export ref (`<slice-key>/<kind>.<slug>`), or remove it |
 | `code-map-element-unplaced` | error | An element has no place: no rule covers it and there is neither a `default:` in the map nor a `Code roots:` bullet in the state file, or the contexts it routes by lead to different places | Add the element under `elements:`, map its persona or context, or give the map a `default:` |
+| `code-map-reaction-apart` | warning | A translation, processor or other reaction is placed in a different repository from the command it issues, the command in its slice (GH #614). A reaction is placed with what it reads and its command with the events the slice records, so the slice becomes two work units: right for a processor that runs beside the list it watches, wrong for a connector that reads the list from another service and runs beside its command. Reported at the reaction, naming both places. Silent when the reaction has its own `elements:` entry, whichever place it names, when the two places are in one repository, and when either element is unplaced | Add the reaction under `elements:`, naming the place where it runs: the place it has now, or its command's |
 
 A diagnostic about the file itself names `code-map.yaml` at the start of its message, and its
-`line` counts in that file. `code-map-element-unplaced` points at the element's own line in the
-model and carries its ref.
+`line` counts in that file. `code-map-element-unplaced` and `code-map-reaction-apart` point at
+the element's own line in the model and carry its ref.
 
 ### Strict public types
 

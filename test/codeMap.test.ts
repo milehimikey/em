@@ -220,7 +220,13 @@ describe("validateCodeMap and the manifest lookup", () => {
   // The shared MAP names `Customer` and leaves `Staff` screens to the default on purpose, so every
   // case built on it draws GH #613's `code-map-persona-unmapped` warning. The cases below are
   // about the other rules and read the list without it; the warning has its own cases at the end.
-  const validateCodeMap = (...args: Parameters<typeof validateCodeMapAll>) => validateCodeMapAll(...args).filter((d) => d.code !== "code-map-persona-unmapped");
+  // It also leaves `Charge Card` with the list it reads, in orders-svc, and its command in
+  // payments-svc, so every case draws GH #614's `code-map-reaction-apart` warning as well.
+  const WARNINGS = ["code-map-persona-unmapped", "code-map-reaction-apart"];
+  const validateCodeMap = (...args: Parameters<typeof validateCodeMapAll>) => validateCodeMapAll(...args).filter((d) => !WARNINGS.includes(d.code));
+  /** Every code-map error, and the one named warning. */
+  const validateCodeMapWith = (warning: string, ...args: Parameters<typeof validateCodeMapAll>) =>
+    validateCodeMapAll(...args).filter((d) => d.code === warning || !WARNINGS.includes(d.code));
   const codes = (modelFile: string) => validateCodeMap(model, refs, modelFile).map((d) => d.code);
 
   it("no code map: no diagnostics", () => {
@@ -325,6 +331,8 @@ describe("validateCodeMap and the manifest lookup", () => {
   });
 
   describe("code-map-persona-unmapped (GH #613)", () => {
+    // These cases are about the persona warning alone; GH #614's has its own cases below.
+    const validateCodeMapAll = (...args: Parameters<typeof validateCodeMap>) => validateCodeMapWith("code-map-persona-unmapped", ...args);
     it("warns once per persona the map does not name, with the count and the place its ui fell to", () => {
       const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": MAP + OVERRIDE });
       expect(validateCodeMapAll(model, refs, modelFile)).toEqual([
@@ -358,6 +366,85 @@ describe("validateCodeMap and the manifest lookup", () => {
       const diags = validateCodeMapAll(model, refs, modelFile);
       expect(diags.map((d) => d.code)).toEqual(["code-map-persona-unmapped"]);
       expect(diags[0].message).toContain('persona "Staff" has no entry under `personas:`, so its ui is placed by the default');
+    });
+  });
+
+  describe("code-map-reaction-apart (GH #614)", () => {
+    const validateCodeMapAll = (...args: Parameters<typeof validateCodeMap>) => validateCodeMapWith("code-map-reaction-apart", ...args);
+    const APART = {
+      severity: "warning",
+      code: "code-map-reaction-apart",
+      message:
+        'processor "Charge Card" is placed in orders-svc:services/orders, with what it reads, and the command it issues, "Take Payment", in payments-svc, ' +
+        "so the slice is split across repositories — add `take-payment/processor.charge-card` under `elements:` in code-map.yaml, " +
+        "naming the place where it runs: an entry settles it, whichever of the two it names",
+      line: 12,
+      refs: ["take-payment/processor.charge-card"],
+    };
+
+    it("warns once for a reaction that reads a view in one repository and issues a command in another, at the reaction's line in the model", () => {
+      const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": MAP + OVERRIDE });
+      const diags = validateCodeMapAll(model, refs, modelFile);
+      expect(diags).toEqual([APART]);
+      expect(diags[0].file).toBeUndefined();
+    });
+
+    it("the same for a translation", () => {
+      const compiled = compile(MODEL.replace("processor Charge Card", "translation Charge Card"));
+      const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": MAP + OVERRIDE });
+      const diags = validateCodeMapAll(compiled.model, compiled.refs, modelFile);
+      expect(diags.map((d) => [d.code, d.refs])).toEqual([["code-map-reaction-apart", ["take-payment/translation.charge-card"]]]);
+      expect(diags[0].message).toContain('translation "Charge Card" is placed in orders-svc:services/orders, with what it reads,');
+    });
+
+    it("an `elements:` entry for the reaction settles it, whichever place it names", () => {
+      for (const place of ["{repo: orders-svc, root: services/orders}", "{repo: payments-svc}", "{repo: storefront-web}"]) {
+        const map = MAP + OVERRIDE + `  take-payment/processor.charge-card: ${place}\n`;
+        const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": map });
+        expect(validateCodeMapAll(model, refs, modelFile), place).toEqual([]);
+      }
+    });
+
+    it("an entry for the view it reads moves the reaction with it, and is not a decision about the reaction", () => {
+      const toPayments = MAP + OVERRIDE + `  orders-to-charge/view.orders-to-charge: {repo: payments-svc, root: lists}\n`;
+      expect(validateCodeMapAll(model, refs, project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": toPayments }).modelFile)).toEqual([]);
+      const toWeb = MAP + OVERRIDE + `  orders-to-charge/view.orders-to-charge: {repo: storefront-web}\n`;
+      const diags = validateCodeMapAll(model, refs, project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": toWeb }).modelFile);
+      expect(diags.map((d) => d.code)).toEqual(["code-map-reaction-apart"]);
+      expect(diags[0].message).toContain("is placed in storefront-web, with what it reads,");
+    });
+
+    it("a reaction whose view and command share a place is quiet", () => {
+      const map = `codeMapSchemaVersion: "1.0"\ndefault: {repo: orders-svc, root: services/orders}\n`;
+      const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": map });
+      expect(validateCodeMapAll(model, refs, modelFile)).toEqual([]);
+    });
+
+    it("two roots in one repository are one unit, so they are not apart", () => {
+      const map = `codeMapSchemaVersion: "1.0"\ndefault: {repo: orders-svc, root: services/orders}\ncontexts:\n  Payments: {repo: orders-svc, root: services/payments}\n` + OVERRIDE;
+      const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": map });
+      expect(validateCodeMapAll(model, refs, modelFile)).toEqual([]);
+    });
+
+    it("a reaction fed from outside the model routes as its command does, and one that is unplaced has its own error", () => {
+      // `Refund Webhook` has no `from`: it and `Record Refund` both route by `Refund Recorded`.
+      const { modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": MAP + OVERRIDE });
+      expect(validateCodeMapAll(model, refs, modelFile).flatMap((d) => d.refs)).not.toContain("import-refund/translation.refund-webhook");
+      // A processor reading the view that has no place: unplaced, not apart.
+      const compiled = compile(MODEL.replace('processor Charge Card from "Orders To Charge"', 'processor Charge Card from "Receipts"'));
+      const unplaced = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": MAP });
+      expect(validateCodeMapAll(compiled.model, compiled.refs, unplaced.modelFile).map((d) => d.code)).toEqual(["code-map-element-unplaced", "code-map-element-unplaced"]);
+    });
+
+    it("is a warning: `em validate` still exits 0", async () => {
+      const { spawnSync } = await import("node:child_process");
+      const { dirname } = await import("node:path");
+      const { fileURLToPath } = await import("node:url");
+      const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+      const { root, modelFile } = project({ "system.yaml": SYSTEM, "models/shop/code-map.yaml": MAP + OVERRIDE });
+      const r = spawnSync(process.execPath, [join(ROOT, "node_modules", "tsx", "dist", "cli.mjs"), join(ROOT, "src", "cli.ts"), "validate", modelFile], { cwd: root, encoding: "utf8" });
+      expect(r.stdout + r.stderr).toContain('warn :12 processor "Charge Card" is placed in orders-svc:services/orders');
+      expect(r.status).toBe(0);
     });
   });
 

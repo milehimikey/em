@@ -113,6 +113,18 @@ pull request, writes the slice's bindings file from what the implementers handed
 records the slice as implemented
 ([external-implementers.md](external-implementers.md#when-the-code-is-in-another-repository)).
 
+**A translation or processor is placed with what it reads, and `em validate` says when that
+needs a look** (GH #586, GH #614). A reaction lives with the view it reads; the command it
+issues lives with the events its slice records. When those are two repositories the slice is
+two work units. That is right for a processor that runs beside the list it watches. It is wrong
+for a connector that reads a view owned by another service and records facts in its own context:
+that is one piece of code, placed in two repositories. `em` cannot tell the two apart, so it
+keeps the rule and warns (`code-map-reaction-apart`), naming both places. Settle each one with
+an entry for the reaction under `elements:` in `code-map.yaml`, naming the place where it runs.
+An entry silences the warning whichever of the two places it names, because the placement is
+then a recorded decision ([code-map-schema.md](code-map-schema.md#routing)). Two roots in one
+repository (layout 6) are one unit and are not reported.
+
 **`em` plans and records; it does not run the work.** Claims on units, retries and noticing a
 merge belong to whatever drives it: the engagement skill, or your own harness
 ([harness.md](harness.md)).
@@ -222,16 +234,15 @@ names it (`unit-waits-on-deferred`).
 ## Found in the field proof, not settled
 
 The release was run on a real project with one model repository and five code repositories
-(GH #550). Two things came out of it that are how `em` works today and may change. Each has an
-open issue for a ruling.
+(GH #550). Two things came out of it. One is settled; the other is how `em` works today and may
+change.
 
-- **A translation or processor is placed with what it reads** (GH #586). A connector that reads
-  a view owned by another service and records facts in its own context is placed in the view's
-  repository, and its command and event in the connector's. That is two units for what is one
-  piece of code. `em validate` does not report it. Put such an element where it runs with an
-  entry under `elements:` in `code-map.yaml`
-  ([code-map-schema.md](code-map-schema.md)). A view that reads events from two contexts needs
-  an entry too, and that one `em validate` does report.
+- **A translation or processor is placed with what it reads** (GH #586). Ruled: the rule stays,
+  and `em validate` warns when it places a reaction in another repository than the command it
+  issues (`code-map-reaction-apart`, GH #614; see
+  [What changes once code is in several places](#what-changes-once-code-is-in-several-places)).
+  A view that reads events from two contexts needs an `elements:` entry too, and that one
+  `em validate` reports as an error (`code-map-element-unplaced`).
 - **A build of an unreleased `em` cannot be pinned** (GH #584). A release branch reports the last
   released version until the release commit, so there is no value to write in `.em-version` that
   names it. Run such a build by path, and add the pin once the release is published.
