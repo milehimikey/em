@@ -15,7 +15,7 @@
 // Every (row, col) without a real element becomes an invisible placeholder so
 // that rank chains and weighted column edges keep the grid perfectly aligned.
 
-import { Element, NormalizedModel } from "../model/model.js";
+import { Element, NormalizedModel, sharedCellGroup } from "../model/model.js";
 
 export type Band = "storyline" | "header" | "automation" | "ui" | "api" | "event";
 
@@ -56,6 +56,15 @@ export interface LayoutOptions {
 export function alternativesOf(model: NormalizedModel, el: Element): Element[] {
   if (el.alternativeGroup === undefined) return [el];
   return model.elements.filter((e) => e.alternativeGroup === el.alternativeGroup && e.sliceIndex === el.sliceIndex);
+}
+
+/** Every event drawn in the given event's lane cell, in declaration order: its alternatives
+ *  (GH #278), the other events of its all-of group (GH #596), or just the event itself. The
+ *  first one is the grid cell's element. */
+export function sharedCellOf(model: NormalizedModel, el: Element): Element[] {
+  const group = sharedCellGroup(el);
+  if (group === undefined) return [el];
+  return model.elements.filter((e) => sharedCellGroup(e) === group && e.sliceIndex === el.sliceIndex);
 }
 
 export function placeholderId(row: number, col: number): string {
@@ -194,7 +203,8 @@ export function layout(model: NormalizedModel, opts: LayoutOptions = {}): Grid {
     const occupant = cells[r][c];
     // GH #278: alternatives of one `event A | B @Ctx` line share their context's cell — the
     // first is the cell's element, the rest are drawn inside its box (emit/dot.ts).
-    if (occupant && el.alternativeGroup !== undefined && occupant.alternativeGroup === el.alternativeGroup) continue;
+    // GH #596: so do the events of one all-of group (`event A & B @Ctx`).
+    if (occupant && sharedCellGroup(el) !== undefined && sharedCellGroup(occupant) === sharedCellGroup(el)) continue;
     if (occupant) {
       collisions.push({ rowKey: rows[r].key, col: c, kept: cells[r][c]!, dropped: el });
       continue;

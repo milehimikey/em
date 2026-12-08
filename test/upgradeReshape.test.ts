@@ -161,6 +161,19 @@ describe("collapse-alternative-events (GH #278)", () => {
   });
 });
 
+describe("collapse-alternative-events leaves all-of groups alone (GH #596)", () => {
+  it("a repeated command whose slice records `event A & B` is never merged into alternatives", () => {
+    // Both events of `&` are recorded, so the slice is not "one outcome of a decision".
+    const allOf = MODEL_117_STAGE2.replace(
+      "event Order Cancelled By Timeout @Sales { orderId: string, reason: string }",
+      "event Order Cancelled By Timeout & Timeout Logged @Sales { orderId: string, reason: string }",
+    );
+    const { model, refs, diagnostics } = compile(allOf);
+    expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(planCollapseAlternativeEvents(model, refs, allOf)).toBeNull();
+  });
+});
+
 describe("fold-continuations (GH #287) — opt-in", () => {
   const readsOf = (src: string) => {
     const { model } = compile(src);

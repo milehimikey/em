@@ -71,6 +71,25 @@ export function isOwnerHandle(owner: string): boolean {
 /** A field's declared type with a single trailing `[]` array marker stripped (`string[]` →
  *  `string`, `Option` → `Option`), trimmed. Empty string for a typeless field. The unit of
  *  comparison for a path source's leaf-type match (GH #383). */
+/** GH #596: from 1.25.0 an unquoted `&` in an `event` line joins two events the command records
+ *  together, so a model written before it with `event Terms & Conditions Accepted` now declares
+ *  two events and every reference to the old one name stops resolving. When an unresolved name
+ *  is exactly the events of one all-of group joined by `&`, say so and name the fix. */
+function ampersandHint(model: NormalizedModel, name: string): string {
+  if (!name.includes("&")) return "";
+  const parts = name.split("&").map(normalizeName);
+  const hit = model.elements.find((e) => {
+    if (e.allOfGroup !== e.id) return false;
+    const group = model.elements.filter((x) => x.sliceIndex === e.sliceIndex && x.allOfGroup === e.id);
+    return group.length === parts.length && group.every((x, i) => normalizeName(x.name) === parts[i]);
+  });
+  if (!hit) return "";
+  return (
+    ` — line ${hit.line} declares ${parts.length} events joined by \`&\` (one command records all of them, from em 1.25.0); ` +
+    `if "${name}" is ONE event, quote its name there: \`event "${name}"\``
+  );
+}
+
 function baseFieldType(type: string | undefined): string {
   return (type ?? "").trim().replace(/\[\]$/, "").trim();
 }
@@ -160,7 +179,8 @@ export function validate(model: NormalizedModel, grid: Grid, refs: RefsResult): 
         `"${c.dropped.name}" collides with "${c.kept.name}" in the same ` +
         `slice/lane (${c.rowKey}); split them into separate slices` +
         (bothEvents
-          ? ` — or, if they are two outcomes of one command on one context, write \`event A | B @Context\``
+          ? ` — or, if they are two outcomes of one command on one context, write \`event A | B @Context\`` +
+            `; if the one command records both, write \`event A & B @Context\``
           : ""),
       line: c.dropped.line,
       refs: [refOf(c.dropped.id), refOf(c.kept.id)],
@@ -219,6 +239,21 @@ export function validate(model: NormalizedModel, grid: Grid, refs: RefsResult): 
       }
     }
 
+    // GH #596: `event A & B @Ctx` says one command records every one of them.
+    if (!command) {
+      const lead = events.find((e) => e.allOfGroup !== undefined);
+      if (lead) {
+        const group = events.filter((e) => e.allOfGroup === lead.allOfGroup);
+        pushDiag(diags, "all-of-events-no-command", {
+          message:
+            `all-of events ${group.map((e) => `"${e.name}"`).join(" & ")} share no command in slice "${slice.name}"; ` +
+            `\`&\` says one command records every one of them — add that command`,
+          line: lead.line,
+          refs: group.map((e) => refOf(e.id)),
+        });
+      }
+    }
+
     // A command should record at least one event.
     if (command && events.length === 0) {
       pushDiag(diags, "both-ends-of-a-flow/command-no-event", {
@@ -254,7 +289,7 @@ export function validate(model: NormalizedModel, grid: Grid, refs: RefsResult): 
             message: other
               ? `read model "${view.name}" references "${src}", which is a ${other.kind}, not an event — ` +
                 `\`from\` on a view names the events it projects`
-              : `read model "${view.name}" references unknown event "${src}"`,
+              : `read model "${view.name}" references unknown event "${src}"` + ampersandHint(model, src),
             line: view.line,
             refs: other ? [refOf(view.id), refOf(other.id)] : [refOf(view.id)],
           });
@@ -796,13 +831,13 @@ export function validate(model: NormalizedModel, grid: Grid, refs: RefsResult): 
     }
     if (!a.fromId)
       pushDiag(diags, "arrow-unresolved-source", {
-        message: `arrow source "${a.from}" does not match any element`,
+        message: `arrow source "${a.from}" does not match any element` + ampersandHint(model, a.from),
         line: a.line,
         ...(a.toId ? { refs: [refOf(a.toId)] } : {}),
       });
     if (!a.toId)
       pushDiag(diags, "arrow-unresolved-target", {
-        message: `arrow target "${a.to}" does not match any element`,
+        message: `arrow target "${a.to}" does not match any element` + ampersandHint(model, a.to),
         line: a.line,
         ...(a.fromId ? { refs: [refOf(a.fromId)] } : {}),
       });

@@ -144,6 +144,7 @@ affected lines written by hand.
 <!-- GENERATED:usage-categories-errors:start -- run `npm run docs:generate` to refresh, do not hand-edit -->
 | Category |
 |---|
+| all-of events without command |
 | alternative events without command |
 | arrow endpoint unresolved |
 | arrow points backward |

@@ -443,6 +443,45 @@ drift into **CRUD laid on a timeline**; these rules stop that. Quoted lines are 
     ui Refund Result @Customer
   }
   ```
+- **One command, several facts on one context, all recorded** (GH #596, em 1.25.0). Not alternatives:
+  starting a timer stops the running one and starts the new one in one transaction. Do not invent a
+  second command or hide the second event in a comment; write an all-of group, which shares one lane
+  cell and is drawn stacked and joined by *and*. Inline `event A & B @Ctx` (shared clauses and fields)
+  or `allof { … }` (each event keeps its own). One context per group; `|` and `&` never mix on a
+  line and `oneof`/`allof` do not nest. Events on different contexts need no group (separate `event`
+  lines, a fan). An event name that contains `&` must be quoted: `event "Terms & Conditions Accepted"`.
+  ```em
+  model "Timers"
+
+  persona Maker
+
+  context Time
+
+  slice "Start Timer" {
+    ui Sheet @Maker
+    command Start Timer { name: String }
+    event Timer Stopped & Timer Started @Time { name: String }
+  }
+
+  slice "Running Timer" {
+    view Running Timer from "Timer Started" updates from "Timer Stopped" { name: String }
+    ui Timer Screen @Maker
+  }
+
+  slice "Close Day" {
+    ui Day Sheet @Maker
+    command Close Day
+    allof {
+      event Day Closed @Time { day: Date }
+      event Totals Frozen @Time { total: Decimal }
+    }
+  }
+
+  slice "Closed Days" {
+    view Closed Days from "Day Closed", "Totals Frozen" { day: Date, total: Decimal }
+    ui Days Screen @Maker
+  }
+  ```
 - **One event, two commands.** When two commands record the same fact, repeat the event bare
   (`event X @Ctx`, same name and context) in the second slice: it inherits the first declaration, no
   marker needed. Declaring different fields is `shared-event-field-mismatch`. Each recording site

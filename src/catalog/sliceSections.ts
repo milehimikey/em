@@ -24,12 +24,12 @@
 // Pure: model in, region bodies (as line arrays, EOL-free) out; doc text in, regions/problems
 // out. The CLI (`em slice new`, cli/sliceSync.ts) owns every read and write.
 
-import { Element, NormalizedModel, normalizeName, recordingCommandsOf, resolveTypeRef } from "../model/model.js";
+import { Element, NormalizedModel, normalizeName, recordingCommandsOf, resolveTypeRef, sharedCellGroup } from "../model/model.js";
 import { againInstancesOf, continuationOf, viewSourceNames } from "../model/continuation.js";
 import { RefsResult, computeRefs } from "../model/refs.js";
 import { composedRank, storylineOfSlice } from "../model/storylines.js";
 import { classifySlicePattern, slicePatternLabel } from "./classify.js";
-import { alternativesOf } from "../layout/grid.js";
+import { alternativesOf, sharedCellOf } from "../layout/grid.js";
 import { kebabSlug } from "../util/slug.js";
 import { LenientScenario, parseScenariosLenient } from "./scenarios.js";
 import { parseScenarios } from "./scenarios.js";
@@ -153,6 +153,18 @@ function alternativesBody(model: NormalizedModel, lead: Element): string[] {
   alternativesOf(model, lead).forEach((alt, i) => {
     if (i > 0) out.push("");
     out.push(...eventBody(model, alt));
+  });
+  return out;
+}
+
+/** An `event A & B @Ctx` line's or `allof { … }` block's event region (GH #596): one "records
+ *  all of" heading, then each event as its own `**Event:**` marker with its own field table —
+ *  the alternatives region's layout, so `em-slice` readers split it the same way. */
+function allOfBody(model: NormalizedModel, lead: Element): string[] {
+  const out = ["**Records all of:**", ""];
+  sharedCellOf(model, lead).forEach((ev, i) => {
+    if (i > 0) out.push("");
+    out.push(...eventBody(model, ev));
   });
   return out;
 }
@@ -313,6 +325,8 @@ export function buildSliceRegions(model: NormalizedModel, sliceIndices: number[]
       if (el.kind !== kind) continue;
       // A non-first alternative is rendered inside its lead's region (alternativesBody).
       if (el.alternativeGroup !== undefined && el.alternativeGroup !== el.id) continue;
+      // GH #596: likewise a non-first event of an all-of group (allOfBody).
+      if (el.allOfGroup !== undefined && el.allOfGroup !== el.id) continue;
       if (seenLogical.has(el.logicalId)) continue;
       seenLogical.add(el.logicalId);
       const s = kebabSlug(el.name);
@@ -321,7 +335,7 @@ export function buildSliceRegions(model: NormalizedModel, sliceIndices: number[]
       els.push(el);
     }
     const eventRegion = (m: NormalizedModel, e: Element): string[] =>
-      e.alternativeGroup !== undefined ? alternativesBody(m, e) : eventBody(m, e);
+      e.alternativeGroup !== undefined ? alternativesBody(m, e) : e.allOfGroup !== undefined ? allOfBody(m, e) : eventBody(m, e);
     const build = kind === "command" ? commandBody : kind === "event" ? eventRegion : (m: NormalizedModel, e: Element) => viewBody(m, e, authored);
     if (els.length === 0) {
       regions.push({ name: `${SLICE_REGION_PREFIX}${kind}`, kind, body: noneBody(kind) });
@@ -338,12 +352,14 @@ export function buildSliceRegions(model: NormalizedModel, sliceIndices: number[]
     if (el.kind !== "command" && el.kind !== "event") continue;
     for (const inv of el.invariants ?? []) {
       let suffix = "";
-      if (el.alternativeGroup !== undefined) {
+      const group = sharedCellGroup(el);
+      if (group !== undefined) {
         // GH #278: a rule every alternative carries is one rule (listed once); one declared inside
-        // a `oneof` binds to its own alternative only, and the list says so.
-        const alts = elements.filter((e) => e.sliceIndex === el.sliceIndex && e.alternativeGroup === el.alternativeGroup);
+        // a `oneof` binds to its own alternative only, and the list says so. GH #596: the same
+        // for the events of an all-of group and a rule declared inside `allof`.
+        const alts = elements.filter((e) => e.sliceIndex === el.sliceIndex && sharedCellGroup(e) === group);
         if (alts.every((e) => (e.invariants ?? []).some((i) => i.id === inv.id))) {
-          const k = `${el.sliceIndex}|${el.alternativeGroup}|${inv.id}`;
+          const k = `${el.sliceIndex}|${group}|${inv.id}`;
           if (seenAltInv.has(k)) continue;
           seenAltInv.add(k);
         } else {

@@ -66,6 +66,9 @@ export function buildSliceDocContent(
   /** GH #278: the alternatives of an `event A | B @Ctx` line the slice records, in order —
    *  the scenario template gets one Then-case (one scenario) per alternative. */
   alternatives: string[] = [],
+  /** GH #596: the events of an `event A & B @Ctx` line / `allof { … }` block the slice records,
+   *  in order — the happy-path scenario's Then names every one of them (all are recorded). */
+  allOf: string[] = [],
 ): string {
   const block = (kind: RegionKind): string[] => {
     const out: string[] = [];
@@ -139,7 +142,7 @@ export function buildSliceDocContent(
           `- **When:**`,
           `  - {{command/trigger}}`,
           `- **Then:**`,
-          `  - {{event(s) recorded}}`,
+          ...(allOf.length > 1 ? allOf.map((ev) => `  - ${ev} is recorded`) : [`  - {{event(s) recorded}}`]),
           `  - {{resulting read-model change}}`,
         ]),
     ``,

@@ -32,6 +32,28 @@ slice "View Open Orders" {
     expect(names(sm)).toEqual(["Order Placed", "Place Order", "Product Catalog"]);
   });
 
+  it("GH #596: an all-of group stays one group in the slice's own diagram, drawn in one cell", () => {
+    const model = modelFrom(`
+context Time
+slice "Start Timer" {
+  ui Sheet
+  command Start Timer
+  event Timer Stopped & Timer Started @Time
+}
+`);
+    const { model: sm, grid, dot } = buildSliceDiagram(model, 0);
+    const evs = sm.elements.filter((e) => e.kind === "event");
+    expect(evs.map((e) => e.allOfGroup)).toEqual([evs[0].id, evs[0].id]);
+    expect(grid.collisions).toEqual([]);
+    expect(dot).toContain("<I>and</I>");
+    expect(dot).not.toContain("<I>or</I>");
+    expect(semanticEdges(sm).filter((e) => e.source !== "loops-to").map((e) => sm.byId.get(e.to)!.name)).toEqual([
+      "Start Timer",
+      "Timer Stopped",
+      "Timer Started",
+    ]);
+  });
+
   it("with no local UI and no reaction: single column, nothing to pull (an untriggered command)", () => {
     // A slice classifies as "state-change" only when it carries no automation-kind element at
     // all (see classify.ts) — so a command with no local `ui` here has no reaction to chase

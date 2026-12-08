@@ -874,7 +874,8 @@ markdown body still never appears in a plain export; here the rendered HTML is o
   element: `element` (its display name), `kind`, and `fields` of `{ name, type, notes }` where
   `notes` is the table's trailing column(s) (Required+Rules for a command, Source/Notes for an
   event or view) joined with `·`, verbatim. An alternatives event (`event A | B` / `oneof`,
-  GH #278) yields one group per alternative, each under its own element name.
+  GH #278) yields one group per alternative, each under its own element name; so does an all-of
+  group (`event A & B` / `allof`, GH #596), one group per event.
 - `invariants` — the slice's declared invariants, `{ id, text, source }` (`text` `null` when the
   declaration gives no rule text), deduped by id in declaration order. `source: "model"` for a
   model `invariant` line (canonical); `source: "doc"` for the doc's own `**INV-X:**` declaring
@@ -965,6 +966,12 @@ the source text, so a consumer can tell whether an export is stale without re-ru
     one `event A | B @Ctx` line or one `oneof { … }` block, the ref of the group's first alternative (equal on every
     alternative, so group by value); `null` on every other element. `model.edges` is unchanged —
     the command has one edge to each alternative.
+  - Each element carries `allOfGroup` (added in schema `1.24`, GH #596): for the events of one
+    [`event A & B @Ctx` line or one `allof { … }` block](dsl.md#all-of-events--event-a--b-context),
+    the ref of the group's first event (equal on every event of the group, so group by value);
+    `null` on every other element. The slice's command records every event of the group, where
+    `alternativeGroup` says it records one of them; an event never carries both. `model.edges`
+    is unchanged — the command has one edge to each event. Always present.
   - `key` (added in schema `1.10`, MIL-193) is the model's own key in em's one cross-model
     addressing scheme — see **Model-qualified refs** below for how it's derived and used. The
     `--slice` envelope carries the same value as top-level `modelKey`.
