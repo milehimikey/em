@@ -690,7 +690,13 @@ Not merged yet. The pull request for GH #612 replaces this line.
 
 ### GH #595: `em validate` reads accepted findings
 
-Not merged yet. The pull request for GH #595 replaces this line.
+`em validate` reads accepted findings from the Decisions log ([validation.md](validation.md#accepted-findings)). A `- <date>: shape-accepted: <rule> <refs> — <reason>` bullet under `## Decisions log` in `.event-modeling.md` (also spelled `accepted:`) is now read by `em validate`, `--shape`, `--slice-ready`, the MCP `validate` and `slice_ready` tools and the `em engagement plan` pre-flight. A finding is accepted when the bullet names its rule code and every one of its refs is a listed ref or lies under a listed slice key. Only shape-family rules, and rules marked acceptable, can be accepted.
+
+**A project that already has `shape-accepted:` bullets will see its output change:** an accepted finding is no longer printed as a warning or counted; it is listed in an `accepted (N, not counted):` block, `--shape` reports it under `accepted` and can be `clean`, and pre-flight no longer raises a `shape` finding for it. `--json` adds `accepted[]`, `acceptedNotes[]` and an `accepted` count: `validateSchemaVersion` **1.1**, `shapeSchemaVersion` **1.1**, `validateSliceReadySchemaVersion` **1.6**, all additive.
+
+A bullet that does nothing is printed as a `note:` line on stderr and listed in `acceptedNotes`. `stale` means it covers no current finding: the finding was fixed, a slice was renamed, or the refs do not cover every ref of the finding. The other kinds are an unknown rule, a rule that cannot be accepted, and a bullet with no date, rule, refs or reason. Notes are not warnings and never change an exit code. A project with no state file or no such bullet sees the same text as before, and JSON that differs only by version strings and the new empty fields.
+
+**Human**, only if a note appears: remove a stale bullet or correct its refs (copy `code` and `refs` from the finding in `em validate --shape --json`), and rewrite an unparseable one in the documented form. A consumer that reads warnings out of `diagnostics` should also read `accepted` if it wants them. `em upgrade` changes nothing; its Shape section reads the log too.
 
 ### GH #591: `view-no-source` blocks `--slice-ready`
 
