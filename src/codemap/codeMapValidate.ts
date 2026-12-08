@@ -14,6 +14,7 @@ import { pushDiag } from "../model/rules.js";
 import { SELF_REPO_ID } from "../system/manifest.js";
 import { loadDeclaredRepos } from "../system/systemRepos.js";
 import { CODE_MAP_FILE, CodeMap, formatPlace, parseCodeMap, Place } from "./codeMap.js";
+import { AUTOMATION_KINDS } from "../parser/ast.js";
 import { derivePlaces } from "./places.js";
 import { codeRootPlaces } from "./codeRoots.js";
 
@@ -188,6 +189,35 @@ export function validateCodeMap(
       });
       out.push(...diags.map(inCodeMap));
     }
+  }
+
+  // GH #614: a reaction is placed with what it reads (places.ts, rule 3), and the command it
+  // issues with the events its slice records. When those are two repositories the slice is two
+  // work units, which is right for a processor that runs beside the list it watches and wrong
+  // for a connector that reads the list over HTTP and runs beside its command (GH #586); only a
+  // person knows which. An `elements:` entry for the reaction is that decision recorded, whichever
+  // place it names, so it is silent. A repository is what divides a slice into units: two roots
+  // in one repository are one unit and one pull request, so only the repositories are compared.
+  const repoIds = (places: Place[]): string[] => [...new Set(places.map((p) => p.repo))].sort();
+  for (const slice of model.slices) {
+    // The same pair model/edges.ts wires as reaction -> command: the first of each in the slice.
+    const reaction = slice.elements.find((e) => AUTOMATION_KINDS.has(e.kind));
+    const command = slice.elements.find((e) => e.kind === "command");
+    if (!reaction || !command) continue;
+    const r = placement.byRef.get(refs.refById.get(reaction.id)!)!;
+    const c = placement.byRef.get(refs.refById.get(command.id)!)!;
+    // An unplaced element has its own error, and nothing to compare.
+    if (r.placedBy === "element" || r.places.length === 0 || c.places.length === 0) continue;
+    if (repoIds(r.places).join("\n") === repoIds(c.places).join("\n")) continue;
+    const fmt = (places: Place[]): string => places.map(formatPlace).join(", ");
+    pushDiag(out, "code-map-reaction-apart", {
+      message:
+        `${reaction.kind} "${reaction.name}" is placed in ${fmt(r.places)}${r.placedBy === "reads" ? ", with what it reads," : ""} and the command it issues, ` +
+        `"${command.name}", in ${fmt(c.places)}, so the slice is split across repositories — add \`${r.ref}\` under \`elements:\` in ${CODE_MAP_FILE}, ` +
+        `naming the place where it runs: an entry settles it, whichever of the two it names`,
+      line: reaction.line,
+      refs: [r.ref],
+    });
   }
   return out;
 }

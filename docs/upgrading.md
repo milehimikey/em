@@ -722,7 +722,9 @@ The generated conformance workflow checks out the model's code repositories ([ci
 
 ### GH #614: warning: a reaction placed apart from the command it issues
 
-Not merged yet. The pull request for GH #614 replaces this line.
+New warning `code-map-reaction-apart` ([validation.md](validation.md#code-map)). A reaction is placed with the view it reads, and its command with the events its slice records. When a `code-map.yaml` routes those to different repositories the slice is two work units, and `em validate` now says so at the reaction, naming both places. It is a warning, so exit codes do not change, and a model with no code map never sees it. Placement itself is unchanged, and two roots in one repository are not reported.
+
+**Human:** for each warning, decide where the reaction runs and add its ref under `elements:` in `code-map.yaml`, naming that place. Naming the place it already has is a valid answer and silences the warning. `em upgrade` does not handle it.
 
 ## 1.24.0
 

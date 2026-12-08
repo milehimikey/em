@@ -115,6 +115,24 @@ reads another service's events lives where its first instance lives.
 watches and its command follows the event it records. When those sit in different contexts, the
 slice has two places.
 
+**`em validate` warns when that puts a reaction and its command in different repositories**
+(`code-map-reaction-apart`, GH #614). The placement is right for a processor that runs beside
+the list it watches. It is wrong for a connector that reads the list from another service and
+runs beside its own command: that is one piece of code, and the rule has made it two work units.
+Only a person knows which it is, so say so with an `elements:` entry for the reaction:
+
+```yaml
+elements:
+  # it runs with the list it reads: the place it already had, now a recorded decision
+  take-payment/processor.charge-card: { repo: checkout-svc, root: src/orders }
+  # or it runs beside its command
+  # take-payment/processor.charge-card: { repo: payments-svc, root: src/payments }
+```
+
+Either entry silences the warning. The routing rule itself does not change: with no entry the
+reaction stays with what it reads. Two roots in one repository are not reported, since a
+repository is what divides a slice into work units.
+
 ## Finding the manifest
 
 A model command is run on a `.em` file, not on a manifest. The repo ids a code map may name come
@@ -134,7 +152,7 @@ resolved, missing or not a git repo on this machine.
 
 ## Validation
 
-`em validate` checks the code map with the model. All six rules are errors, and none can fire on
+`em validate` checks the code map with the model. Six rules are errors and two are warnings, and none can fire on
 a model with no `code-map.yaml`
 ([validation.md](validation.md#code-map)):
 
@@ -147,7 +165,8 @@ a model with no `code-map.yaml`
 | `code-map-unknown-context` | A `contexts:` key is not a context of the model |
 | `code-map-unknown-element` | An `elements:` key is not an element ref of the model |
 | `code-map-element-unplaced` | An element has no place: no rule covers it and there is neither a `default:` nor a `Code roots:` bullet, or the contexts it borrows route to different places |
+| `code-map-reaction-apart` (warning) | A translation, processor or other reaction is placed in a different repository from the command it issues (the command in its slice), and the reaction has no `elements:` entry. An entry for the reaction settles it, whichever place it names |
 
 A diagnostic about the file names `code-map.yaml` at the start of its message, and its `line`
 counts in that file (the text output prints `code-map.yaml:<line>`). `code-map-element-unplaced`
-points at the element's line in the model and carries its ref.
+and `code-map-reaction-apart` point at the element's line in the model and carry its ref.

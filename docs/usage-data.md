@@ -65,6 +65,7 @@ affected lines written by hand.
 | Category |
 |---|
 | code map persona unmapped |
+| code map reaction apart |
 | code spans seam |
 | colliding slice doc path across models |
 | command carries second intent |

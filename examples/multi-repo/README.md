@@ -24,7 +24,7 @@ cd storefront-model
 | File | Says |
 |---|---|
 | `storefront-model/system.yaml` | Which repositories exist: `repos:` maps a repo id to its remote (manifest schema 2.1) |
-| `storefront-model/checkout/code-map.yaml` | Where each part of the model's code lives: a default, a place per persona, a place per context |
+| `storefront-model/checkout/code-map.yaml` | Where each part of the model's code lives: a default, a place per persona, a place per context, and one element placed by name |
 | nothing committed | Where each repository is checked out on your machine. Here they are siblings named after their ids, which `em` finds by itself; otherwise `.em/repos.local.yaml` or `--repo <id>=<path>` |
 
 ## What to run
@@ -47,7 +47,10 @@ em conform bindings check checkout/checkout.em --exit-code   # each binding look
 - **An Automation slice across two services.** `take-payment`'s processor reads the
   `Orders To Charge` list, so it lives where that list lives (`checkout-svc`). Its command and
   event are in the `Payments` context, which the map places in `payments-svc`. With no `public`
-  element in the slice, the processor's unit waits for the payments unit.
+  element in the slice, the processor's unit waits for the payments unit. A reaction placed in
+  another repository than the command it issues is worth a look, so `em validate` warns about
+  it (`code-map-reaction-apart`) until the map records the decision: the `elements:` entry for
+  `take-payment/processor.charge-card` says the processor does run in `checkout-svc`.
 - **A slice in one repository.** `orders-to-charge` and `charged-orders` are entirely in
   `checkout-svc`: one unit each.
 - **Bindings that name their repository.** `conformance/bindings/place-order.yaml` is schema

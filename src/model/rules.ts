@@ -825,6 +825,13 @@ export const RULES = {
     usageCategory: "code map persona unmapped",
     docAnchor: "code-map",
   },
+  "code-map-reaction-apart": {
+    severity: "warning",
+    title: "A reaction is placed apart from the command it issues",
+    fix: "Add the translation or processor under `elements:` in code-map.yaml, naming the place where it runs: the place it has now, or its command's.",
+    usageCategory: "code map reaction apart",
+    docAnchor: "code-map",
+  },
   "code-map-unknown-context": {
     severity: "error",
     title: "Code map names an unknown context",
