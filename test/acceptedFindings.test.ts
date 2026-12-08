@@ -19,10 +19,15 @@ const state = (...bullets: string[]) => `# Model\n\n- **Model file:** \`model.em
 const diag = (code: string, refs: string[], severity: "warning" | "error" = "warning"): Diagnostic => ({ severity, code, message: `${code} fired`, line: 1, refs });
 const RULE = "timeline-entity-clustered";
 
-/** Mark `code` acceptable for the length of `fn` — no rule outside the shape family is acceptable
- *  yet (GH #591 marks the first two), so the mechanism is exercised on a borrowed one. */
+/** A rule outside the shape family that is not marked acceptable: the mechanism is exercised on it. */
+const BORROWED = "both-ends-of-a-flow/view-unconsumed";
+/** The rules outside the shape family that GH #591 marked acceptable. */
+const MARKED = ["view-no-source", "both-ends-of-a-flow/event-unread"];
+
+/** Mark `code` (a rule that is not acceptable) acceptable for the length of `fn`. */
 function withAcceptable<T>(code: RuleCode, fn: () => T): T {
   const def = RULES[code] as { acceptable?: true };
+  expect(def.acceptable).toBeUndefined();
   def.acceptable = true;
   try {
     return fn();
@@ -32,17 +37,18 @@ function withAcceptable<T>(code: RuleCode, fn: () => T): T {
 }
 
 describe("isAcceptableRule", () => {
-  it("is true for every shape-family rule and for nothing else today", () => {
+  it("is true for every shape-family rule, for the two rules GH #591 marked, and for nothing else", () => {
     const acceptable = (Object.keys(RULES) as RuleCode[]).filter(isAcceptableRule);
-    expect(acceptable).toEqual(shapeRuleCodes());
-    expect(isAcceptableRule("view-no-source")).toBe(false);
+    expect([...acceptable].sort()).toEqual([...shapeRuleCodes(), ...MARKED].sort());
+    for (const code of MARKED) expect(RULES[code as RuleCode].severity).toBe("warning");
+    expect(isAcceptableRule(BORROWED)).toBe(false);
     expect(isAcceptableRule("no-such-rule")).toBe(false);
     expect(isAcceptableRule("constructor")).toBe(false);
   });
 
   it("is true for a rule outside the family once its registry entry says `acceptable: true`", () => {
-    withAcceptable("view-no-source", () => expect(isAcceptableRule("view-no-source")).toBe(true));
-    expect(isAcceptableRule("view-no-source")).toBe(false);
+    withAcceptable(BORROWED, () => expect(isAcceptableRule(BORROWED)).toBe(true));
+    expect(isAcceptableRule(BORROWED)).toBe(false);
   });
 });
 
@@ -107,16 +113,16 @@ describe("parseAcceptedBullets: the bullet grammar", () => {
   });
 
   it("notes an unknown rule, and a registered rule that cannot be accepted — under either spelling", () => {
-    const r = parseAcceptedBullets(state("- 2026-10-18: accepted: no-such-rule a — r", "- 2026-10-18: accepted: view-no-source a — r", "- 2026-10-18: shape-accepted: grid-collision a — r"));
+    const r = parseAcceptedBullets(state("- 2026-10-18: accepted: no-such-rule a — r", `- 2026-10-18: accepted: ${BORROWED} a — r`, "- 2026-10-18: shape-accepted: view-from-unresolved a — r"));
     expect(r.bullets).toEqual([]);
     expect(r.notes.map((n) => [n.kind, n.rule, n.line])).toEqual([
       ["unknown-rule", "no-such-rule", 7],
-      ["rule-not-acceptable", "view-no-source", 8],
-      ["rule-not-acceptable", "grid-collision", 9],
+      ["rule-not-acceptable", BORROWED, 8],
+      ["rule-not-acceptable", "view-from-unresolved", 9],
     ]);
     expect(r.notes[0].message).toBe('accepted bullet at .event-modeling.md:7 names an unknown rule "no-such-rule" — ignored');
     expect(r.notes[1].message).toBe(
-      'accepted bullet at .event-modeling.md:8 names rule "view-no-source", which cannot be accepted (only shape-family rules and rules marked acceptable can) — ignored',
+      `accepted bullet at .event-modeling.md:8 names rule "${BORROWED}", which cannot be accepted (only shape-family rules and rules marked acceptable can) — ignored`,
     );
   });
 
@@ -180,17 +186,29 @@ describe("applyAcceptedBullets: the --waive-file match", () => {
   });
 
   it("a bullet naming a rule that cannot be accepted has no effect and is reported; once the rule is marked acceptable it works", () => {
-    const unfed = diag("view-no-source", ["class-list/view.class-list"]);
-    const bullet = "- 2026-10-18: accepted: view-no-source class-list — fed by a nightly import";
-    const before = applyAcceptedBullets([unfed], parsed(bullet));
-    expect(before.diagnostics).toEqual([unfed]);
+    const unread = diag(BORROWED, ["class-list/view.class-list"]);
+    const bullet = `- 2026-10-18: accepted: ${BORROWED} class-list — read by an export job`;
+    const before = applyAcceptedBullets([unread], parsed(bullet));
+    expect(before.diagnostics).toEqual([unread]);
     expect(before.notes.map((n) => n.kind)).toEqual(["rule-not-acceptable"]);
-    withAcceptable("view-no-source", () => {
-      const after = applyAcceptedBullets([unfed], parsed(bullet));
+    withAcceptable(BORROWED, () => {
+      const after = applyAcceptedBullets([unread], parsed(bullet));
       expect(after.diagnostics).toEqual([]);
-      expect(after.accepted.map((x) => x.diagnostic)).toEqual([unfed]);
+      expect(after.accepted.map((x) => x.diagnostic)).toEqual([unread]);
       expect(after.notes).toEqual([]);
     });
+  });
+
+  it("GH #591: a `view-no-source` or `event-unread` finding is accepted by a bullet naming its slice", () => {
+    const unfed = diag("view-no-source", ["class-list/view.class-list"]);
+    const unread = diag("both-ends-of-a-flow/event-unread", ["add-class/event.class-added"]);
+    const a = applyAcceptedBullets(
+      [unfed, unread],
+      parsed("- 2026-12-07: accepted: view-no-source class-list — fed by a nightly import", "- 2026-12-07: accepted: both-ends-of-a-flow/event-unread add-class/event.class-added — read by the reporting system"),
+    );
+    expect(a.diagnostics).toEqual([]);
+    expect(a.accepted.map((x) => [x.diagnostic.code, x.acceptedBy.map((b) => b.line)])).toEqual([["view-no-source", [7]], ["both-ends-of-a-flow/event-unread", [8]]]);
+    expect(a.notes).toEqual([]);
   });
 
   it("notesConcerning keeps the notes whose bullet lists a ref under the slice", () => {
@@ -249,10 +267,10 @@ describe("computeSliceReadiness with accepted findings (the shared --slice-ready
     dir = mkdtempSync(join(tmpdir(), "em-accepted-ready-"));
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
-  const verdict = (bullets: string[]) => {
-    const { model, refs, diagnostics } = compile(SRC);
+  const verdict = (bullets: string[], src: string = SRC) => {
+    const { model, refs, diagnostics } = compile(src);
     const acceptance = applyAcceptedBullets(diagnostics, parseAcceptedBullets(state(...bullets)));
-    return computeSliceReadiness(model, refs, dir, "add-other", { file: join(dir, "model.em"), source: SRC, diagnostics }, acceptance.diagnostics, {}, acceptance.accepted);
+    return computeSliceReadiness(model, refs, dir, "add-other", { file: join(dir, "model.em"), source: src, diagnostics }, acceptance.diagnostics, {}, acceptance.accepted);
   };
 
   it("lists an accepted shape finding under `accepted`, not under the scoped diagnostics, and only for the slice it concerns", () => {
@@ -269,16 +287,25 @@ describe("computeSliceReadiness with accepted findings (the shared --slice-ready
     expect(r.blockedBy).toEqual(base.blockedBy);
   });
 
-  it("an accepted finding of a gating rule no longer blocks, once that rule is acceptable (what GH #591 turns on)", () => {
+  it("GH #591: an accepted `event-unread` finding no longer blocks", () => {
     const code = "both-ends-of-a-flow/event-unread";
     const bullet = `- 2026-10-18: accepted: ${code} add-other — read by the reporting system, outside this model`;
     expect(verdict([]).blockedBy).toContain(code);
-    // not acceptable yet: the bullet has no effect
-    expect(verdict([bullet]).blockedBy).toContain(code);
+    const r = verdict([bullet]);
+    expect(r.blockedBy).not.toContain(code);
+    expect(r.scoped.map((d) => d.code)).not.toContain(code);
+    expect(r.accepted.map((a) => a.diagnostic.code)).toEqual([code]);
+  });
+
+  it("an accepted finding of a gating rule that is not acceptable still blocks, until the rule is marked", () => {
+    const code = "both-ends-of-a-flow/command-untriggered";
+    const src = 'slice "Add Other" {\n  command Add Other\n  event Other Added\n}\nslice "Others" {\n  view Others from "Other Added"\n  ui Other List\n}\n';
+    const bullet = `- 2026-10-18: accepted: ${code} add-other — issued by a batch job`;
+    expect(verdict([], src).blockedBy).toContain(code);
+    expect(verdict([bullet], src).blockedBy).toContain(code);
     withAcceptable(code, () => {
-      const r = verdict([bullet]);
+      const r = verdict([bullet], src);
       expect(r.blockedBy).not.toContain(code);
-      expect(r.scoped.map((d) => d.code)).not.toContain(code);
       expect(r.accepted.map((a) => a.diagnostic.code)).toEqual([code]);
     });
   });

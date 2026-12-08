@@ -569,13 +569,15 @@ an earlier one failed (e.g. `statusReady` when the doc itself isn't bound) repor
 `null`. `ready` is the same predicate driving the exit code. It is the named gates, plus every
 error-severity diagnostic scoped to the slice, plus a short list of readiness checks that em emits
 at warning severity (GH #332; a contract clarification, no schema change). A warning whose code is
-in this list blocks; any other warning never does:
+in this list blocks; any other warning never does. The list can grow between releases without a
+schema change (`view-no-source` joined it in 1.25.0, GH #591), so read `blockedBy`, not the list:
 
 - `slice-ready-no-doc-bound`, `slice-ready-status-not-ready`, `slice-ready-open-questions-unchecked`: the gates themselves.
 - `binding-missing-file`, `frontmatter-invalid`: the `frontmatterUsable` gate.
 - `both-ends-of-a-flow/*`: a dangling slice is not a complete pattern.
 - `fields-completeness/event-field-no-source`: the `assigned` marker contract (MIL-148).
 - `invariants/public-command-without-invariants`: the API-first readiness requirement ([process.md](process.md)).
+- `view-no-source`: a read slice needs an event feeding its view (GH #591).
 
 `ready` can therefore be `false` with all 6 named gates true, e.g. on a `both-ends-of-a-flow/*`
 warning on one of the slice's own elements — by design: an event the slice records that no read
@@ -595,9 +597,10 @@ they have in the plain document above. `accepted` lists the findings concerning 
 `shape-accepted:` / `accepted:` bullet accepts ([validation.md](validation.md#accepted-findings));
 they are not in `diagnostics` or `advisories`, never appear in `blockedBy` and never flip `ready`.
 `acceptedNotes` lists only the notes of bullets that list a ref under this slice. Text mode prints
-the same `accepted (N, not counted):` block before the verdict line. No rule on the gating list
-above can be accepted today, so in this release an accepted finding changes what is listed, never
-the verdict.
+the same `accepted (N, not counted):` block before the verdict line. Two rules on the gating list
+above can be accepted (GH #591): `view-no-source` and `both-ends-of-a-flow/event-unread`. Accepting
+such a finding removes it from `diagnostics` and `blockedBy`, so the slice can become `ready`. For
+every other rule an accepted finding changes what is listed, never the verdict.
 
 `gates.ratified` (added in schema `1.2`, MIL-259) is `true` when the doc carries a non-empty
 `ratifiedBy:`. It is informational like the other gates: the blocking verdict is the

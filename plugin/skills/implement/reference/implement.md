@@ -42,8 +42,9 @@ every `## Open Questions` checkbox is checked, and no status/version/link incohe
 - `both-ends-of-a-flow/*`: a dangling slice is not a complete pattern.
 - `fields-completeness/event-field-no-source`: the `assigned` marker contract (MIL-148).
 - `invariants/public-command-without-invariants`: the API-first readiness requirement (`docs/process.md`).
+- `view-no-source`: a read slice needs an event feeding its view (GH #591).
 
-A warning whose code is in this list blocks; any other warning never does — `command-repeated-across-slices`, `timeline-entity-clustered`, `fields-completeness/view-field-no-source`, `open-issue`, `doc-model-*`, `note-binding-*` and the shape lints stay in `diagnostics` and are not blockers. `--strict` promotes advisory rules only.
+A warning whose code is in this list blocks; any other warning never does — `command-repeated-across-slices`, `timeline-entity-clustered`, `fields-completeness/view-field-no-source`, `open-issue`, `doc-model-*`, `note-binding-*` and the shape lints stay in `diagnostics` and are not blockers. `--strict` promotes advisory rules only. A `view-no-source` or `both-ends-of-a-flow/event-unread` finding that the model's owners accepted in the Decisions log (`accepted:` bullet) is listed under `accepted` and does not block; never write that bullet yourself to get past the gate.
 
 Because of that list, `ready` can be `false` with every `gates` entry `true` (a `both-ends-of-a-flow/*` warning on one of the slice's own elements, say). Don't work it out from `gates`: read **`blockedBy`** (schema `1.5`, GH #377), the codes that flipped `ready`, `[]` exactly when it is `true`, and report those codes with the `false` gates when you hand the slice back.
 
