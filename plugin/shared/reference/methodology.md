@@ -239,8 +239,9 @@ drift into **CRUD laid on a timeline**; these rules stop that. Quoted lines are 
   migrations) fills only the operations no walkthrough touches, and is read last. Headless: a persona
   per API caller, and that caller's journey is the story.
 - **The CRUD shape.** N entities × (create, update, archive), one trailing view per entity, no read
-  across contexts. Recognise it in your own output. Both models below validate; only the second is a
-  story:
+  across contexts. Recognise it in your own output. Both models below validate (the first with one
+  advisory warning, `write-far-from-read`: `Create Product` is first read 3 slices later); only the
+  second is a story:
   ```em
   model "Catalog (CRUD shape)"
 
@@ -370,6 +371,14 @@ drift into **CRUD laid on a timeline**; these rules stop that. Quoted lines are 
   instance — never the originating instance's whole source list again. Field sources are the union
   across instances, so restating loses nothing and only draws the same arrows twice;
   `again-restates-sources` (GH #424) is the mechanical half.
+  **Place the primary view straight after each write; use a batch continuation only for secondary
+  views.** The view a write's event lands in (the screen the user sees next) goes in the next
+  slice. One `view X again from "A", "B", "C"` after a run of commands is a batch continuation: fine
+  for a view the story does not stop to look at after each step, wrong for the primary one — every
+  event has a reader, yet the picture shows nothing write by write. `write-far-from-read` (a write
+  whose nearest reader in its storyline is more than 2 slices to its right) and
+  `again-batches-writes` (an `again` instance reading 3 or more separate writes) are the mechanical
+  half (GH #590).
 - **Storylines read as stories** (owner rulings 2026-11-03, after Dilger). (1) **A storyline that reads
   another declares `after` it:** an event of story A feeding a view of story B means B comes after A
   in the telling — write `storyline "B" after "A"` (or on a storyline between them); two stories that

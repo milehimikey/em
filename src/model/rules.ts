@@ -93,6 +93,22 @@ export const RULES = {
     docAnchor: "shape",
     family: "shape",
   },
+  "write-far-from-read": {
+    severity: "warning",
+    title: "Write with no read slice near its right",
+    fix: "Place the view the write's event lands in straight after the write (a continuation slice, `view X again from \"<Event>\"`); keep a batch continuation for secondary views only (docs/storyline.md).",
+    usageCategory: "write far from its read",
+    docAnchor: "shape",
+    family: "shape",
+  },
+  "again-batches-writes": {
+    severity: "warning",
+    title: "Continuation batches several writes",
+    fix: "Place the primary view straight after each write (one `again` instance per write, naming only that write's event); keep a batch continuation for secondary views only (docs/storyline.md).",
+    usageCategory: "continuation batches several writes",
+    docAnchor: "shape",
+    family: "shape",
+  },
   "view-lookup-source": {
     severity: "warning",
     title: "View reads an event only as a lookup",

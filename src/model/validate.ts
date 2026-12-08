@@ -32,7 +32,7 @@ import {
   latestOnTimeline,
 } from "./storylines.js";
 import { classifySlicePattern } from "../catalog/classify.js";
-import { shapeDiagnostics } from "./shapeLint.js";
+import { shapeDiagnostics, writeReadDistanceDiagnostics } from "./shapeLint.js";
 import { kebabSlug } from "../util/slug.js";
 
 export type Severity = "error" | "warning";
@@ -1295,7 +1295,10 @@ export function validate(model: NormalizedModel, grid: Grid, refs: RefsResult): 
     });
   }
 
-  diags.push(...timelineEntityClustered(model, refs.sliceKeys));
+  const clustered = timelineEntityClustered(model, refs.sliceKeys);
+  diags.push(...clustered);
+  // GH #590: after the clustered runs are known, so a write one of them names is not reported twice.
+  writeReadDistanceDiagnostics(model, refs, diags, new Set(clustered.flatMap((d) => d.refs ?? [])));
 
   return diags;
 }

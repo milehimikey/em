@@ -63,7 +63,10 @@ describe("event-modeling skill examples", () => {
         const model = normalize(parse(src)); // throws ParseError on bad syntax
         const diags = validate(model, layout(model), computeRefs(model))
           // A shape fragment may use a literal `from "..."` placeholder for the source event.
-          .filter((d) => !d.message.includes('"..."'));
+          .filter((d) => !d.message.includes('"..."'))
+          // GH #590: the deliberately CRUD-shaped example ("… (CRUD shape)") is the anti-pattern the
+          // text shows, and write-far-from-read is the advisory it is there to trip.
+          .filter((d) => !(d.code === "write-far-from-read" && model.name.endsWith("(CRUD shape)")));
         expect(diags.map((d) => `${d.severity}: ${d.message}`)).toEqual([]);
       });
     });

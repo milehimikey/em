@@ -4,6 +4,9 @@
 //   - automation-split-by-outcome: sibling reaction slices fed by the same view whose events
 //     differ only by an outcome word (Payment Succeeded / Payment Failed).
 //   - retry-slice-of: a slice whose command is `Retry <X>` where `<X>` is another command.
+//   - write-far-from-read / again-batches-writes (GH #590): a write whose read sits far to its
+//     right in its storyline, and the batch continuation that usually causes it
+//     (`writeReadDistanceDiagnostics`, called from validate.ts after `timeline-entity-clustered`).
 // Name matching is on normalised, tokenised names; the outcome vocabulary is a constant list
 // (a future config knob — see the PR Decisions).
 
@@ -15,6 +18,8 @@ import { viewSourceNames } from "./continuation.js";
 import { semanticEdges } from "./edges.js";
 import { afterChain, storylineOfSlice } from "./storylines.js";
 import { composedRank } from "./storylines.js";
+import { resolveLoopsToTarget } from "./edges.js";
+import { classifySlicePattern } from "../catalog/classify.js";
 import { pushDiag } from "./rules.js";
 import type { Diagnostic } from "./validate.js";
 
@@ -305,5 +310,167 @@ export function shapeDiagnostics(model: NormalizedModel, refs: RefsResult, diags
         refs: [refOf(v.id), refOf(prev.id), ...events.map((e) => refOf(e.id))],
       });
     }
+  }
+}
+
+/** `write-far-from-read` (GH #590): a write is fine while the nearest view instance reading one
+ *  of its events sits at most this many slices to its right in the same storyline (0 = the
+ *  write's own slice). A constant, like the other shape thresholds. */
+export const WRITE_READ_MAX_DISTANCE = 2;
+
+/** `again-batches-writes` (GH #590): an `again` instance that takes events from at least this
+ *  many separate writes (State Change slices) is a batch continuation. */
+export const AGAIN_BATCH_MIN_WRITES = 3;
+
+/** A State Change slice that records at least one event: a write. */
+function isWriteSlice(model: NormalizedModel, sliceIndex: number): boolean {
+  const slice = model.slices[sliceIndex];
+  return (
+    slice !== undefined &&
+    classifySlicePattern(slice) === "state-change" &&
+    slice.elements.some((e) => e.kind === "command") &&
+    slice.elements.some((e) => e.kind === "event")
+  );
+}
+
+/** The events each view INSTANCE reads at its own position, keyed by view element id: its own
+ *  `from` (which carries the `updates from` subset), the events of its own slice when it has
+ *  no `from`, and every explicit `arrow "Event" -> "View"` landing on it — the same three ways
+ *  `both-ends-of-a-flow/event-unread` credits a read. Normalized event names. */
+function eventsReadByInstance(model: NormalizedModel): Map<string, Set<string>> {
+  const reads = new Map<string, Set<string>>();
+  for (const el of model.elements) {
+    if (el.kind !== "view") continue;
+    const names = new Set<string>();
+    const from = el.from ?? [];
+    if (from.length) for (const name of from) names.add(normalizeName(name));
+    else for (const e of model.slices[el.sliceIndex]?.elements ?? []) if (e.kind === "event") names.add(normalizeName(e.name));
+    reads.set(el.id, names);
+  }
+  for (const a of model.arrows) {
+    const from = a.fromId ? model.byId.get(a.fromId) : undefined;
+    const to = a.toId ? model.byId.get(a.toId) : undefined;
+    if (from?.kind === "event" && to?.kind === "view") reads.get(to.id)?.add(normalizeName(from.name));
+  }
+  return reads;
+}
+
+/** GH #590: the two lints about a write and the read its event lands in.
+ *    - write-far-from-read: a State Change slice whose nearest same-storyline reader sits more
+ *      than `WRITE_READ_MAX_DISTANCE` slices to its right. Runs after `timeline-entity-clustered`
+ *      (validate.ts) so it can stay quiet on the slices that lint already names.
+ *    - again-batches-writes: the usual cause, one `again` instance taking the events of
+ *      `AGAIN_BATCH_MIN_WRITES` or more separate writes. */
+export function writeReadDistanceDiagnostics(
+  model: NormalizedModel,
+  refs: RefsResult,
+  diags: Diagnostic[],
+  /** Slice keys of the runs `timeline-entity-clustered` reported on this model. */
+  clusteredSliceKeys: ReadonlySet<string> = new Set(),
+): void {
+  const refOf = (id: string): string => refs.refById.get(id)!;
+  const reads = eventsReadByInstance(model);
+  const views = model.elements.filter((e) => e.kind === "view");
+  const sliceLabel = (index: number): string => `"${model.slices[index].name}"`;
+
+  // --- write-far-from-read ---
+  // Distance is counted in slices of ONE storyline, in file order (a storyline's blocks may be
+  // interleaved with others; the slices between them belong to another story and do not count).
+  // A model that declares no storyline is read as one storyline: the whole timeline. In a model
+  // that does declare storylines, a slice outside all of them has no storyline to measure in
+  // and is left to `slice-outside-storyline`.
+  const storylines = model.storylines ?? [];
+  const sequences: { name: string | undefined; sliceIndexes: number[] }[] =
+    storylines.length === 0
+      ? [{ name: undefined, sliceIndexes: model.slices.map((s) => s.index) }]
+      : storylines.map((st) => ({ name: st.name, sliceIndexes: st.sliceIndexes }));
+  const located = new Map<number, { sequence: number; position: number }>();
+  sequences.forEach((seq, sequence) => seq.sliceIndexes.forEach((sliceIndex, position) => located.set(sliceIndex, { sequence, position })));
+
+  sequences.forEach((seq, sequence) => {
+    seq.sliceIndexes.forEach((sliceIndex, position) => {
+      if (!isWriteSlice(model, sliceIndex)) return;
+      // A write inside a run `timeline-entity-clustered` already reports is not reported again:
+      // that finding names the same slices and asks for the same thing (a view after each step),
+      // and by construction the first write of every such run is more than 2 slices from the
+      // trailing view, so the two would always fire together.
+      if (clusteredSliceKeys.has(refs.sliceKeys[sliceIndex])) return;
+      const slice = model.slices[sliceIndex];
+      const command = slice.elements.find((e) => e.kind === "command")!;
+      const events = slice.elements.filter((e) => e.kind === "event");
+      // The nearest reader, at or to the right of the write in this storyline, over all the
+      // write's events: the write is shown as soon as ANY one of its events lands in a view.
+      // Skipped per event: a `public` event (its reader is outside the model) and an event
+      // consumed by a resolved `loops-to` (it re-feeds an earlier view; nothing to its right
+      // is owed). An event read only in another storyline, or not read at all (that is
+      // `both-ends-of-a-flow/event-unread`), contributes no reader, so a write left with no
+      // same-storyline reader is quiet.
+      let nearest: { distance: number; view: Element; event: Element } | undefined;
+      for (const event of events) {
+        if (event.public) continue;
+        if ((event.loopsTo ?? []).some((name) => resolveLoopsToTarget(model, event, name))) continue;
+        const key = normalizeName(event.name);
+        for (const view of views) {
+          if (!reads.get(view.id)?.has(key)) continue;
+          const at = located.get(view.sliceIndex);
+          if (!at || at.sequence !== sequence || at.position < position) continue;
+          const distance = at.position - position;
+          if (!nearest || distance < nearest.distance) nearest = { distance, view, event };
+        }
+      }
+      if (!nearest || nearest.distance <= WRITE_READ_MAX_DISTANCE) return;
+      const { distance, view, event } = nearest;
+      const where = seq.name === undefined ? "on the timeline" : `in storyline "${seq.name}"`;
+      pushDiag(diags, "write-far-from-read", {
+        message:
+          `command "${command.name}" (slice ${sliceLabel(sliceIndex)}) records "${event.name}", and the nearest view that reads it ` +
+          `${where} is "${view.name}"${view.again ? " again" : ""} in slice ${sliceLabel(view.sliceIndex)}, ${distance} slices to its right ` +
+          `(more than ${WRITE_READ_MAX_DISTANCE}) — the picture does not show what this write changes; ` +
+          (view.again
+            ? `place the view straight after the write (\`view "${view.name}" again from "${event.name}"\`)`
+            : `show "${view.name}" straight after the write (move its slice up when this write is its first source, ` +
+              `or repeat it there: \`view "${view.name}" again from "${event.name}"\`)`) +
+          `, and keep a batch continuation for secondary views only (docs/storyline.md)`,
+        line: command.line,
+        refs: [refOf(command.id), ...events.map((e) => refOf(e.id))],
+      });
+    });
+  });
+
+  // --- again-batches-writes ---
+  // Each event an `again` instance reads is traced to the State Change slices that recorded it
+  // before the instance and since the previous instance of the same view that read that event
+  // (a shared event, GH #279, recorded by several commands in between counts once per command;
+  // a recording an earlier instance already took is not counted again).
+  const rankOf = (sliceIndex: number): number => composedRank(model, sliceIndex);
+  const recordings = new Map<string, Element[]>();
+  for (const el of model.elements) {
+    if (el.kind !== "event" || !isWriteSlice(model, el.sliceIndex)) continue;
+    const key = normalizeName(el.name);
+    recordings.set(key, [...(recordings.get(key) ?? []), el]);
+  }
+  for (const view of views) {
+    if (!view.again) continue;
+    const hi = rankOf(view.sliceIndex);
+    const earlier = views.filter((v) => v.logicalId === view.logicalId && rankOf(v.sliceIndex) < hi);
+    const writes = new Set<number>();
+    for (const key of reads.get(view.id) ?? []) {
+      const lo = Math.max(-1, ...earlier.filter((v) => reads.get(v.id)?.has(key)).map((v) => rankOf(v.sliceIndex)));
+      for (const site of recordings.get(key) ?? []) {
+        const r = rankOf(site.sliceIndex);
+        if (r > lo && r <= hi) writes.add(site.sliceIndex);
+      }
+    }
+    if (writes.size < AGAIN_BATCH_MIN_WRITES) continue;
+    const ordered = [...writes].sort((a, b) => rankOf(a) - rankOf(b));
+    pushDiag(diags, "again-batches-writes", {
+      message:
+        `view "${view.name}" again (slice ${sliceLabel(view.sliceIndex)}) reads events from ${ordered.length} separate writes ` +
+        `(${ordered.map(sliceLabel).join(", ")}) — a batch continuation shows several steps at once, far from the writes that caused them; ` +
+        `place the primary view straight after each write (one \`again\` instance per write, naming only that write's event), ` +
+        `and keep a batch continuation for secondary views only (docs/storyline.md)`,
+      line: view.line,
+      refs: [refOf(view.id)],
+    });
   }
 }

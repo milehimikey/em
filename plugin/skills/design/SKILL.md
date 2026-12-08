@@ -111,12 +111,18 @@ Goal: a structurally complete, **validated** model with correct patterns and swi
    `${CLAUDE_PLUGIN_ROOT}/shared/reference/methodology.md`, "Clearing the list"), the
    **continuation check** per `view X
    again` (it names only the events that changed the view since the previous instance, never the
-   first instance's list again), and the
+   first instance's list again), the **read-beside-the-write check** per command (**place the
+   primary view straight after each write** — the view its event lands in, the screen the user
+   sees next, goes in the next slice — and **use a batch continuation only for secondary views**:
+   one `view X again from "A", "B", "C"` at the end of a run of commands shows nothing write by
+   write, even though every event has a reader), and the
    **conditional-invariant signal** (invariants or fields that apply only "if `<field>` is set"
    mean two intents in one command: split it). Read each story on its own render and on the canvas
    (`em render <root>.em --map`), not on the full timeline. The `timeline-entity-clustered`,
    `command-second-intent`, `automation-split-by-outcome`, `view-lookup-source`,
-   `again-restates-sources` and `storyline-reads-without-after` lints are the
+   `again-restates-sources`, `storyline-reads-without-after`, `write-far-from-read` (a write
+   whose nearest reader in its storyline is more than 2 slices to its right) and
+   `again-batches-writes` (an `again` instance reading 3 or more separate writes) lints are the
    mechanical half (the lookup one only catches the cross-context cases — do the check by eye too); the
    design exit gate is `em validate --shape`. Shape the model first, scaffold docs after: a rename,
    split or merge from the reshape would orphan docs already wired with `--wire`. The `slice` phase is unchanged (timeline order).
