@@ -1,9 +1,9 @@
 {
-  "name": "em-1-24-0",
+  "name": "em-1-25-0",
   "owner": {
     "name": "Mike Key"
   },
-  "description": "em v1.24.0: the Event Modeling skill bundle and MCP server as a Claude Code plugin.",
+  "description": "em v1.25.0: the Event Modeling skill bundle and MCP server as a Claude Code plugin.",
   "plugins": [
     {
       "name": "em",
