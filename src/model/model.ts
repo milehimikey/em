@@ -205,6 +205,13 @@ export interface ResolvedArrow {
   line: number;
 }
 
+/** One event a view reads that has no box in a storyline render (GH #625): the event's name and
+ *  the storyline its recording slice is in (`undefined` for a slice outside every storyline). */
+export interface OutsideSource {
+  name: string;
+  storyline?: string;
+}
+
 export interface NormalizedModel {
   name: string;
   /** Whether `name` came from a `model "Name"` declaration (see `ModelNode.nameDeclared`). */
@@ -227,6 +234,11 @@ export interface NormalizedModel {
   /** `storyline` blocks in document order (GH #277); `[]` for a model that declares none.
    *  Optional so hand-built models (render/sliceDiagram.ts's extraction) need not carry it. */
   storylines?: Storyline[];
+  /** Set only on the subset model of a storyline render (render/storylineDiagram.ts, GH #625):
+   *  per view id, the `from` / `updates from` sources recorded outside the storyline, in `from`
+   *  order. The renderer marks those views and lists the sources in the legend
+   *  (render/drawNotes.ts). Absent on a compiled model and on a `--slice` subset. */
+  outsideSources?: Map<string, OutsideSource[]>;
   elements: Element[];
   byId: Map<string, Element>;
   /** Normalized display name -> elements with that name (across slices). */

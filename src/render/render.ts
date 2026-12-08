@@ -31,6 +31,7 @@ import {
   buildIssueMarkers,
   buildDivergenceMarkers,
   buildLoopsToMarkers,
+  buildOutsideSourceMarkers,
   appendNoteLegend,
 } from "./drawNotes.js";
 import { sliceOverlayIds, tagSliceAttrs, buildSliceOverlay } from "./sliceOverlay.js";
@@ -304,12 +305,15 @@ function withOverlays(
   const issues = buildIssueMarkers(model, rects);
   const divergences = buildDivergenceMarkers(model, rects);
   const loopsTo = buildLoopsToMarkers(model, rects, anchors);
+  // GH #625: a storyline render marks each view fed from outside the storyline. With
+  // `--hide-updates-from` it does not: that flag gives the picture em 1.21.0 to 1.24.0 drew.
+  const outside = draw.hideUpdatesFrom ? { group: "", bbox: null } : buildOutsideSourceMarkers(model, rects);
   const bands = buildStorylineBands(model, grid, rects);
   const statuses = docs.map((doc) => doc?.status ?? null);
 
   // an edge detour can run outside the box grid Graphviz sized the canvas for, so make
   // room before anything else measures or appends to the viewBox
-  let out = fitCanvas(svg, bbox);
+  let out = fitCanvas(fitCanvas(svg, bbox), outside.bbox);
   // recolor each slice's header cell per its doc status (src/render/sliceStatus.ts) —
   // a scoped string replace keyed on each header's own <title> id, independent of
   // tagSliceAttrs/buildSliceOverlay below, so the ordering here isn't load-bearing.
@@ -330,7 +334,7 @@ function withOverlays(
   // note/issue/divergence/loops-to markers go on top of the boxes — inside the graph
   // transform group (so they share the box coordinate space) but after every node, as the
   // last children of that group, making them the topmost clickable layer.
-  out = out.replace(/(<\/g>\s*)(<\/svg>)/, (m) => bands + notes + issues + divergences + loopsTo + m);
+  out = out.replace(/(<\/g>\s*)(<\/svg>)/, (m) => bands + notes + issues + divergences + loopsTo + outside.group + m);
   // grow the canvas and append the legend below the diagram (root coords)
   out = appendNoteLegend(out, model, hrefOf, !draw.hideUpdatesFrom);
   out = appendStatusLegend(out, grid, statuses);

@@ -402,7 +402,8 @@ drift into **CRUD laid on a timeline**; these rules stop that. Quoted lines are 
   full timeline:** `em render <root>.em --map` draws every storyline's real diagram as a frame with
   the flow between stories (`after` thick, reads dashed and labelled by event); the full timeline is
   for `em diff` and ordering checks, not for reading. A storyline render shows only the storyline —
-  nothing from outside it is drawn, so an inbound arrow you miss there is a connector on the canvas.
+  nothing from outside it is drawn, so an inbound arrow you miss there is a connector on the canvas;
+  a view fed from outside the storyline carries a stub, and the legend names the events and their storylines.
   (3) **Housekeeping is drawn dashed** (`updates from`, above; `--hide-updates-from` leaves it
   out) and **continuations name only what changed** (above): together these are what keeps a
   story's render to one solid line per cause. *(em

@@ -6,12 +6,16 @@
 // storyline render shows only what is in the storyline — no dimmed "stub" columns borrowed from
 // the slices it reads from outside). An element the storyline reads from another storyline has
 // no box here, so its arrow is not drawn; the storyline map carries that flow between stories.
+// A view fed that way would read as unfed, so the subset model lists each view's outside sources
+// (`outsideSources`, GH #625) and render/drawNotes.ts marks the view and names them in the
+// legend. That adds no box and no column: nothing in the storyline moves.
 // Like render/sliceDiagram.ts this builds a small synthetic NormalizedModel from shallow clones
 // of the real Elements (same ids, fields, notes) and runs it through the unmodified
 // layout()/emitDot()/composeSvg() pipeline.
 
 import { AUTOMATION_KINDS } from "../parser/ast.js";
-import { Element, NormalizedModel, Slice, Storyline, normalizeName } from "../model/model.js";
+import { Element, NormalizedModel, OutsideSource, Slice, Storyline, normalizeName } from "../model/model.js";
+import { resolveFromSources } from "../model/edges.js";
 import { findStoryline, composedRank } from "../model/storylines.js";
 import { Grid, LayoutOptions, layout } from "../layout/grid.js";
 import { emitDot } from "../emit/dot.js";
@@ -75,6 +79,8 @@ export function buildStorylineDiagram(
     }
   }
 
+  const outside = outsideSources(model, new Set(own));
+
   const dedupe = (values: (string | undefined)[]): string[] => [...new Set(values.filter((v): v is string => !!v))];
   const synthetic: NormalizedModel = {
     name: `${model.name} — ${storyline.name}`,
@@ -100,6 +106,7 @@ export function buildStorylineDiagram(
     types: model.types,
     typesByName: model.typesByName,
     // Same passthrough reasoning as `types`/`typesByName` above (GH #477).
+    ...(outside.size > 0 ? { outsideSources: outside } : {}),
     scalars: model.scalars,
     scalarsByName: model.scalarsByName,
     // Same passthrough reasoning as `types`/`typesByName` above (GH #478).
@@ -108,4 +115,32 @@ export function buildStorylineDiagram(
   };
   const grid = layout(synthetic, opts);
   return { model: synthetic, grid, dot: emitDot(synthetic, grid) };
+}
+
+/**
+ * Per view of the storyline (by element id), the events it reads that are recorded outside it
+ * (GH #625). Resolved on the WHOLE model with the rule the full render draws arrows by
+ * (`resolveFromSources`), so a source counts as outside exactly when the full render's arrow
+ * into the view starts in a slice the storyline does not hold. One entry per event name and
+ * storyline, in `from` order (the `updates from` names come last there); a name that resolves
+ * to nothing is validation's business and is left out.
+ */
+function outsideSources(model: NormalizedModel, own: Set<number>): Map<string, OutsideSource[]> {
+  const out = new Map<string, OutsideSource[]>();
+  for (const i of own) {
+    for (const view of model.slices[i].elements) {
+      if (view.kind !== "view") continue;
+      const sources: OutsideSource[] = [];
+      for (const name of view.from ?? []) {
+        for (const site of resolveFromSources(model, view, name)) {
+          if (site.kind !== "event" || own.has(site.sliceIndex)) continue;
+          const storyline = model.slices[site.sliceIndex]?.storyline;
+          if (sources.some((s) => s.name === site.name && s.storyline === storyline)) continue;
+          sources.push({ name: site.name, storyline });
+        }
+      }
+      if (sources.length > 0) out.set(view.id, sources);
+    }
+  }
+  return out;
 }
