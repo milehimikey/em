@@ -107,6 +107,10 @@ export interface ElementNode {
   persona?: string;
   /** @Context tag — only meaningful for `event`. */
   context?: string;
+  /** `resource Orders` / `resource "Order Management"` — view only (GH #612): the context whose
+   *  resource this read model belongs to, overriding the default (the context of its first
+   *  source). As written; `em validate` checks it names a context (`view-resource-unknown-context`). */
+  resource?: string;
   /** `from "Event", "Event2"` — only meaningful for `view`. */
   from?: string[];
   /** `updates from "Event A", "Event B"` (view only): the subset of `from` that keeps rows
@@ -274,6 +278,10 @@ export interface ModelNode {
    *  writes instead of the PascalCase model name, as written (already checked to be a legal
    *  TypeSpec namespace name); `null` when the header has no clause. */
   namespace: string | null;
+  /** `model "Name" api per-resource` (GH #612): how `em api generate` groups operations.
+   *  `"per-resource"` emits one interface per resource (a context) holding its public commands
+   *  and views; `null` (no clause) keeps `interface Commands` / `interface Views`. */
+  api: "per-resource" | null;
   /** Declared persona lanes, in order. */
   personas: string[];
   /** Declared context/concept lanes, in order. */

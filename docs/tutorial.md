@@ -40,7 +40,8 @@ context Order
 ```
 
 A `persona` is an actor: each one gets a UI row near the top of the diagram. A `context` is
-a bounded context or aggregate: each one gets an event row at the bottom. Between them sits
+one consistency boundary (one aggregate, or a parent and its parts): each one gets an event row
+at the bottom. Between them sits
 the API lane, where commands and read models will go. Render it:
 
 ```bash

@@ -3,7 +3,7 @@
 //
 // Grammar (whitespace-tolerant, `#` starts a comment):
 //
-//   model "Name" [owner "Team"[, "Team 2" ...]] [namespace "TypeSpecNamespace"]
+//   model "Name" [owner "Team"[, "Team 2" ...]] [namespace "TypeSpecNamespace"] [api per-resource]
 //   persona Name
 //   context Name
 //   storyline "Name" [source "url"] [after "Other"] {   # groups the slices inside it (GH #277)
@@ -12,7 +12,7 @@
 //   slice "Name" [source "url"] {
 //     ui    <free text> [@Persona]
 //     command <free text>
-//     view  <free text> [from "Event"[, "Event2" ...]]
+//     view  <free text> [from "Event"[, "Event2" ...]] [resource <Context>]
 //     event <free text>[ | <free text>…] [@Context] [public] [loops-to "View"[ loops-to "View2" ...]]
 //     automation|processor|saga|translation <free text>
 //     translation <free text> [consumes <modelKey>:<event|view>.<slug>[, ...]]
@@ -87,6 +87,7 @@ export function parse(source: string): ModelNode {
     enums: [],
     owner: [],
     namespace: null,
+    api: null,
   };
 
   const rawLines = source.split(/\r?\n/);
@@ -420,6 +421,7 @@ export function parse(source: string): ModelNode {
         model.name = header.name;
         model.owner = header.owner;
         model.namespace = header.namespace;
+        model.api = header.api;
         model.nameDeclared = true;
         break;
       }
@@ -579,22 +581,25 @@ export function parse(source: string): ModelNode {
 }
 
 /**
- * `model "Name" [owner "Team"[, "Team 2" …]] [namespace "Name"]` (MIL-235, GH #611). A clause is
- * only recognized AFTER the name — immediately after a quoted name's closing quote, or anywhere
- * in an unquoted one (`model Checkout owner "Storefront team"`) — so a quoted name that merely
- * contains a clause word (`model "Owner Portal"`, `model "Namespace Tools"`) is never split.
- * The two clauses are read left to right, each at most once, in either order. Owners are free
- * quoted text, kept as written: the handle shape (`@org/team`) is MIL-234's to define, not the
- * parser's. `namespace` is the TypeSpec namespace `em api generate` writes instead of the model
- * name; it must be a legal one (`parseNamespaceValue`). Anything after a quoted name that is NOT
- * a clause keeps the pre-1.14 behaviour (the whole remainder is the name) so no model that
- * parsed before parses differently now.
+ * `model "Name" [owner "Team"[, "Team 2" …]] [namespace "Name"] [api per-resource]` (MIL-235,
+ * GH #611, GH #612). A clause is only recognized AFTER the name — immediately after a quoted
+ * name's closing quote, or anywhere in an unquoted one (`model Checkout owner "Storefront team"`)
+ * — so a quoted name that merely contains a clause word (`model "Owner Portal"`,
+ * `model "Namespace Tools"`, `model "Public api"`) is never split. The clauses are read left to
+ * right, each at most once, in any order. Owners are free quoted text, kept as written: the
+ * handle shape (`@org/team`) is MIL-234's to define, not the parser's. `namespace` is the
+ * TypeSpec namespace `em api generate` writes instead of the model name; it must be a legal one
+ * (`parseNamespaceValue`). `api` takes one bare word and the only value is `per-resource`: any
+ * other value is a parse error. After an UNQUOTED name `api` is a clause only when its value
+ * starts with `per-`, so `model Payments api gateway` keeps its name. Anything after a quoted
+ * name that is NOT a clause keeps the pre-1.14 behaviour (the whole remainder is the name) so no
+ * model that parsed before parses differently now.
  */
 function parseModelHeader(
   remainder: string,
   line: number,
-): { name: string; owner: string[]; namespace: string | null } {
-  const plain = { name: unquote(remainder), owner: [] as string[], namespace: null };
+): { name: string; owner: string[]; namespace: string | null; api: "per-resource" | null } {
+  const plain = { name: unquote(remainder), owner: [] as string[], namespace: null, api: null };
   let nameEnd = 0;
   if (remainder.startsWith('"')) {
     const close = matchQuote(remainder, 0);
@@ -605,20 +610,39 @@ function parseModelHeader(
   // of an unquoted one.
   let at: number;
   if (nameEnd > 0) {
-    if (!/^\s+(?:owner|namespace)\s+"/.test(remainder.slice(nameEnd))) return plain;
+    if (!/^\s+(?:(?:owner|namespace)\s+"|api(?:\s|$))/.test(remainder.slice(nameEnd))) return plain;
     at = nameEnd;
   } else {
-    const first = remainder.match(/(?:^|\s)(?:owner|namespace)\s+(?=")/);
+    const first = remainder.match(/(?:^|\s)(?:(?:owner|namespace)\s+(?=")|api\s+per-\S*(?=\s|$))/);
     if (!first || first.index === undefined) return plain;
     at = first.index;
   }
   const prefix = remainder.slice(0, at);
   let owner: string[] | null = null;
   let namespace: string | null = null;
-  let last: "owner" | "namespace" = "owner";
+  let api: "per-resource" | null = null;
+  let last: "owner" | "namespace" | "api" = "owner";
   for (;;) {
-    const kw = remainder.slice(at).match(/^\s*(owner|namespace)\s+(?=")/);
+    const kw = remainder.slice(at).match(/^\s*(?:(owner|namespace)\s+(?=")|(api)(?:\s+([^\s"]\S*))?(?=\s|$))/);
     if (!kw) break;
+    if (kw[2] !== undefined) {
+      const value = kw[3];
+      // After an unquoted name only `api per-…` is a clause; other text joins the name.
+      if (nameEnd === 0 && !(value ?? "").startsWith("per-")) break;
+      if (api !== null) break; // a repeat is trailing junk
+      if (value !== "per-resource") {
+        throw new ParseError(
+          value === undefined
+            ? "`api` needs a value — the only one is `per-resource` (`model \"Name\" api per-resource`)"
+            : `unknown \`api\` value '${value}' — the only one is \`per-resource\` (\`model "Name" api per-resource\`)`,
+          line,
+        );
+      }
+      api = "per-resource";
+      at += kw[0].length;
+      last = "api";
+      continue;
+    }
     const keyword = kw[1] as "owner" | "namespace";
     if (keyword === "owner" ? owner !== null : namespace !== null) break; // a repeat is trailing junk
     let idx = at + kw[0].length;
@@ -653,7 +677,7 @@ function parseModelHeader(
   // An unquoted name is the bare words around the clauses (text after them joins the name, as
   // it has since 1.14).
   const name = unquote(nameEnd > 0 ? prefix : `${prefix} ${rest}`.trim());
-  return { name, owner: owner ?? [], namespace };
+  return { name, owner: owner ?? [], namespace, api };
 }
 
 /** Words TypeSpec reserves; none can be a namespace segment. From the TypeSpec language's
@@ -914,6 +938,24 @@ function extractQuotedClause(
   };
 }
 
+/** `extractQuotedClause` with a case-sensitive keyword — for a clause added after element
+ *  names were already free text, so a title-cased word in a name is never taken for it. */
+function extractQuotedClauseExact(
+  rest: string,
+  keyword: string,
+  line: number,
+): { value: string; rest: string } | null {
+  const kwMatch = rest.match(new RegExp(`(?:^|\\s)${keyword}\\s+(?=")`));
+  if (!kwMatch || kwMatch.index === undefined) return null;
+  const openIdx = kwMatch.index + kwMatch[0].length;
+  const closeIdx = matchQuote(rest, openIdx);
+  if (closeIdx < 0) throw new ParseError(`unterminated string literal in '${keyword}' clause`, line);
+  return {
+    value: decodeQuoted(rest.slice(openIdx + 1, closeIdx)),
+    rest: (rest.slice(0, kwMatch.index) + " " + rest.slice(closeIdx + 1)).trim(),
+  };
+}
+
 /**
  * Pulls `note`/`issue`/`divergence`/`from`/`public`/`@Tag`/`again` clauses out
  * of `raw`, applying each to `node` and returning whatever text is left (the
@@ -1031,6 +1073,31 @@ function extractClauses(
         "comma-separated (e.g. `consumes checkout:event.order-submitted`)",
       line,
     );
+  }
+
+  // `resource Orders` / `resource "Order Management"` (view only, GH #612): the context whose
+  // resource this read model belongs to in a per-resource contract. Extracted here, before the
+  // greedy-to-EOL `from "…"` below. The quoted form is unambiguous. The bare form is one word,
+  // and only at a clause position (before `from "`/`updates from "`/`public`/`again`, or at the
+  // end), lowercase like every other clause keyword — so `view Resource Usage` is a name. On any
+  // other element kind the bare words stay part of the free-text name (`event Released resource
+  // lock`); the quoted form there is an error, since nothing else could have been meant.
+  const quotedResource = extractQuotedClauseExact(rest, "resource", line);
+  if (quotedResource) {
+    if (node.kind !== "view")
+      throw new ParseError("`resource` is only valid on view — a command's resource is always its own context", line);
+    if (quotedResource.value.trim().length === 0)
+      throw new ParseError("`resource` needs a context name", line);
+    node.resource = quotedResource.value.trim();
+    rest = quotedResource.rest;
+  } else if (node.kind === "view") {
+    const bare = rest.match(
+      /(?:^|\s)resource\s+([^\s"@][^\s"]*)(?=\s+(?:updates\s+)?from\s+"|\s+public(?:\s|$)|\s+again\s*$|\s*$)/,
+    );
+    if (bare && bare.index !== undefined) {
+      node.resource = bare[1];
+      rest = (rest.slice(0, bare.index) + rest.slice(bare.index + bare[0].length)).trim();
+    }
   }
 
   // `shown on "Screen"` (view … again only, GH #287): names the consumer screen of the

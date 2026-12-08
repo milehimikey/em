@@ -168,6 +168,48 @@ happens in the consuming team's own toolchain, the same posture [cli.md](cli.md#
 describes ("Teams compile the TypeSpec to OpenAPI / JSON Schema / AsyncAPI in their own
 toolchain").
 
+## Contracts grouped by resource
+
+HTTP bindings are usually organised by resource, as `interface Orders` is above. A model can ask
+`em api generate` for that grouping (GH #612): the header clause
+[`api per-resource`](dsl.md#one-interface-per-resource) replaces `interface Commands` and
+`interface Views` with one interface per resource, holding that resource's commands and views
+together. A resource is a context of the model.
+
+```tsp
+// contracts/checkout.tsp, generated from: model "Checkout" api per-resource
+interface Orders {
+  op submitOrder(payload: SubmitOrder): void;
+  op getOpenOrders(): OpenOrders;
+}
+```
+
+A binding file can then address one resource's operations as a group, with no side map from
+context to path and no check that an operation is bound under its own resource:
+
+```tsp
+import "./checkout.tsp";
+import "@typespec/http";
+
+using TypeSpec.Http;
+
+@@route(Checkout.Orders, "/orders");
+@@post(Checkout.Orders.submitOrder);
+@@get(Checkout.Orders.getOpenOrders);
+```
+
+- A command belongs to its own context. A view belongs to the context of its first source,
+  unless the model says otherwise with `resource <Context>` on the view.
+- Public events are not grouped: `interface Events` is the same in both shapes, so the AsyncAPI
+  binding below does not change.
+- The grouping is opt-in. A model without the clause generates the same contract as before, and
+  no binding file breaks.
+- Opting in moves every command and view op to another interface. A binding that names an op
+  (`Checkout.Commands.submitOrder`) must be updated in the same change; `em api check --base`
+  reports each move as `breaking`. Payload model names (`Checkout.SubmitOrder`) do not change.
+- A companion tool that needs the grouping without the opt-in reads `context` and `resource` on
+  each command and view from [`em api surface --json`](cli.md#em-api-surface).
+
 ## A worked AsyncAPI binding
 
 Channel and publish/subscribe bindings for the model's events work the same way, targeting the

@@ -75,6 +75,9 @@ export interface Element {
   persona?: string;
   /** Resolved context lane (event only). */
   context?: string;
+  /** `resource <Context>` as written (view only, GH #612) — see `model/resources.ts` for the
+   *  resource a command or view resolves to. */
+  resource?: string;
   /** Source event names (view only). */
   from?: string[];
   /** See ast.ts: the `updates from` subset of `from` (view only). */
@@ -210,6 +213,9 @@ export interface NormalizedModel {
    *  written; `null`/absent when the header has no clause (the namespace is then the PascalCase
    *  model name). Optional for the same reason `owner` is. */
   namespace?: string | null;
+  /** `model "Name" api per-resource` (GH #612) — `"per-resource"` makes `em api generate` emit
+   *  one interface per resource; `null`/absent keeps `interface Commands` / `interface Views`. */
+  api?: "per-resource" | null;
   personas: string[];
   contexts: string[];
   hasAutomation: boolean;
@@ -365,6 +371,7 @@ export function normalize(ast: ModelNode): NormalizedModel {
         line: el.line,
         file: el.file ?? sliceNode.file,
         from: el.from,
+        resource: el.resource,
         updatesFrom: el.updatesFrom,
         note: el.note,
         issue: el.issue,
@@ -464,6 +471,7 @@ export function normalize(ast: ModelNode): NormalizedModel {
     nameDeclared: ast.nameDeclared,
     owner: [...ast.owner],
     namespace: ast.namespace,
+    api: ast.api,
     personas,
     contexts,
     hasAutomation,

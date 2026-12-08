@@ -176,10 +176,12 @@ affected lines written by hand.
 | policy file invalid |
 | public field type unresolved |
 | public name not unique |
+| public operation has no resource |
 | ratifiedBy not in roster |
 | ratifier roster invalid |
 | reaction reads view before it exists |
 | reaction references unknown read model |
+| resource interface name collision |
 | reviewedBy not in roster |
 | same-band collision |
 | scalar duplicate name |
@@ -205,6 +207,7 @@ affected lines written by hand.
 | type cycle |
 | view again with no earlier declaration |
 | view references unknown event |
+| view resource names unknown context |
 <!-- GENERATED:usage-categories-errors:end -->
 
 A genuinely new rule gets its `usageCategory` added in `src/model/rules.ts` first — never

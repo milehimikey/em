@@ -211,6 +211,19 @@ shared aggregate: check the spec's event reference, not its resource section. Wh
 same fact, repeat the event bare (same name, same context) rather than inventing a second name. **(em
 ruling)**
 
+**What counts as a check against the parent** *(draft, GH #612)*. A rule the child's command can decide
+only by reading the parent's recorded state, and that must hold at the moment it decides: the parent is in
+a state that allows the change (no line is added to a submitted order), a limit counted across the parent's
+children (at most five lines), or uniqueness among siblings (no two values with the same name). A rule
+about the child's own fields (quantity is positive) is not one. Neither is a reference that only has to
+exist (the order names a customer): that can be read from a view.
+
+**One aggregate, or wider** *(draft, GH #612)*. A context is one consistency boundary: the events one
+decision may need to read together. It is one aggregate when every command in it decides from one entity's
+own events. It is wider, a parent and its parts, when a part's command needs a check against the parent;
+the parts then have no context of their own. Two entities whose commands never read each other's state to
+decide are two contexts, even when one refers to the other or the spec nests one under the other's path.
+
 ### 7. Repeat the view after every command that changes it
 
 Use `view X again` right after the event that updates it (span-1), so the reader sees the information

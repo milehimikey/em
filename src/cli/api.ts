@@ -18,6 +18,7 @@ import { ParseError } from "../parser/parser.js";
 import { buildApiContract, publicSurfaceOf, reachableEnumRefs, reachableScalarRefs, reachableTypeRefs } from "../emit/api.js";
 import { buildExportDoc, ElementExport, EnumExport, FieldExport, TypeExport } from "../emit/json.js";
 import { RefsResult } from "../model/refs.js";
+import { resolveResources, resourceInterfaceName } from "../model/resources.js";
 import { kebabSlug } from "../util/slug.js";
 import { GitRunner, realGit, resolveRevision, gitSourceReader } from "./diff-inputs.js";
 
@@ -89,6 +90,10 @@ interface SurfaceEntry {
   invariants: { id: string; rule: string | null }[];
   /** GH #478: an enum's own members, in declaration order — `[]` for every non-enum kind. */
   members: string[];
+  /** GH #612: the interface that holds this command's or view's op in the generated contract
+   *  (`Commands`/`Views`, or the resource's interface under `api per-resource`). Absent on
+   *  events, types and enums, and when the caller gave `surfaceOf` no model to resolve it from. */
+  interfaceName?: string;
 }
 
 interface Surface {
@@ -112,6 +117,7 @@ export function surfaceOf(
   slices: { elements: ElementExport[] }[],
   types: TypeExport[],
   enums: EnumExport[] = [],
+  interfaces?: Map<string, string>,
 ): Surface {
   const s = publicSurfaceOf(slices);
   const entries: SurfaceEntry[] = [];
@@ -143,6 +149,7 @@ export function surfaceOf(
       roles: new Set([role]),
       invariants: el.invariants ?? [],
       members: [],
+      ...(interfaces?.has(el.ref) ? { interfaceName: interfaces.get(el.ref)! } : {}),
     });
     reach(el.fields, role);
   };
@@ -164,6 +171,40 @@ export function surfaceOf(
   for (const t of types) allElements.add(keyOf("type", t.name));
   for (const e of enums) allElements.add(keyOf("enum", e.name));
   return { entries, allElements };
+}
+
+/** GH #612: export ref -> the interface holding the op of each command and view of a compiled
+ *  model: `Commands`/`Views`, or under `api per-resource` the resource's interface. An op whose
+ *  interface moves between two revisions breaks a binding file that names it
+ *  (`@@route(Ns.Commands.submitOrder, …)`), which is what `em api check --base` reports. A
+ *  command or view with no resource (possible only at a base revision with validate errors) is
+ *  left out. */
+export function operationInterfaces(model: NormalizedModel, refs: RefsResult): Map<string, string> {
+  const out = new Map<string, string>();
+  const resolved = model.api === "per-resource" ? resolveResources(model) : null;
+  for (const el of model.elements) {
+    if (el.kind !== "command" && el.kind !== "view") continue;
+    const ref = refs.refById.get(el.id);
+    if (ref === undefined) continue;
+    if (resolved === null) out.set(ref, el.kind === "command" ? "Commands" : "Views");
+    else {
+      const resource = resolved.get(el.id)?.resource ?? null;
+      if (resource !== null) out.set(ref, resourceInterfaceName(resource));
+    }
+  }
+  return out;
+}
+
+/** GH #612: a command or view present on both surfaces whose op sits in a different interface. */
+function diffInterface(base: SurfaceEntry, head: SurfaceEntry, element: string, out: ApiCheckChange[]): void {
+  if (base.interfaceName === undefined || head.interfaceName === undefined) return;
+  if (base.interfaceName === head.interfaceName) return;
+  out.push({
+    kind: "breaking",
+    element,
+    field: null,
+    what: `operation moved from interface ${base.interfaceName} to interface ${head.interfaceName}`,
+  });
 }
 
 /** A field's type as the contract sees it: a declared type's, identity scalar's or enum's
@@ -335,6 +376,7 @@ export function diffSurfaces(base: Surface | null, head: Surface): ApiCheckChang
       if (h.kind === "enum") diffEnumMembers(same, h, element, out);
       else diffFields(same, h, element, out);
       diffInvariants(same, h, element, out);
+      diffInterface(same, h, element, out);
       continue;
     }
     const renamedFrom = h.renamedFrom
@@ -346,6 +388,7 @@ export function diffSurfaces(base: Surface | null, head: Surface): ApiCheckChang
       if (h.kind === "enum") diffEnumMembers(renamedFrom, h, element, out);
       else diffFields(renamedFrom, h, element, out);
       diffInvariants(renamedFrom, h, element, out);
+      diffInterface(renamedFrom, h, element, out);
       continue;
     }
     if (h.kind !== "type" && h.kind !== "enum" && base.allElements.has(h.key)) {
@@ -425,7 +468,12 @@ export function runApiCheck(file: string, base: string | undefined, runGit: GitR
       return { ok: false, message: `em api check: unknown revision "${base}" (needed for --base)`, diagnostics: head.diagnostics };
     }
     const headDoc = buildExportDoc(head.model, head.refs, head.diagnostics, head.source, file).doc;
-    const headSurface = surfaceOf(headDoc.model.slices, headDoc.model.types, headDoc.model.enums);
+    const headSurface = surfaceOf(
+      headDoc.model.slices,
+      headDoc.model.types,
+      headDoc.model.enums,
+      operationInterfaces(head.model, head.refs),
+    );
     const atBase = resolveRevision(file, base, runGit);
     let baseSurface: Surface | null = null;
     if (atBase.ok) {
@@ -444,7 +492,12 @@ export function runApiCheck(file: string, base: string | undefined, runGit: GitR
       // Base-side validate errors (e.g. a pre-1.14 free-text public type) do not block the
       // structural diff — the diff reads shapes, not strictness.
       const baseDoc = buildExportDoc(baseCompiled.model, baseCompiled.refs, baseCompiled.diagnostics, atBase.content, file).doc;
-      baseSurface = surfaceOf(baseDoc.model.slices, baseDoc.model.types, baseDoc.model.enums);
+      baseSurface = surfaceOf(
+        baseDoc.model.slices,
+        baseDoc.model.types,
+        baseDoc.model.enums,
+        operationInterfaces(baseCompiled.model, baseCompiled.refs),
+      );
     } else if (!/is not tracked by git/.test(atBase.message)) {
       return { ok: false, message: atBase.message.replace(/^em diff:/, "em api check:"), diagnostics: head.diagnostics };
     }
@@ -514,6 +567,18 @@ export interface ApiSurfaceElement {
   invariants: { id: string; rule: string | null }[] | null;
 }
 
+/** One public command or view (schema 1.3, GH #612): the element plus where it belongs.
+ *  `context` is its own context — for a command, the context of the first event its slice
+ *  records; for a view, the context of its first source. `resource` is the resource it belongs
+ *  to: a view's `resource <Context>` clause when it has one, otherwise `context`. Both are
+ *  reported whether or not the model header says `api per-resource`, and both are `null` when
+ *  the element has no context (a command whose slice records no event, a view with no source
+ *  event and no clause). */
+export interface ApiSurfaceOperation extends ApiSurfaceElement {
+  context: string | null;
+  resource: string | null;
+}
+
 /** One declared `type` reachable from a public command/event/view's fields. */
 export interface ApiSurfaceType {
   name: string;
@@ -540,9 +605,9 @@ export interface ApiSurfaceEnum {
 export interface ApiSurfaceReport {
   file: string;
   modelKey: string;
-  commands: ApiSurfaceElement[];
+  commands: ApiSurfaceOperation[];
   events: ApiSurfaceElement[];
-  views: ApiSurfaceElement[];
+  views: ApiSurfaceOperation[];
   types: ApiSurfaceType[];
   scalars: ApiSurfaceScalar[];
   enums: ApiSurfaceEnum[];
@@ -634,12 +699,23 @@ export function buildApiSurfaceReport(
   const reachable = reachableTypeRefs([...surface.commands, ...surface.events, ...surface.views], typesByRef);
   const reachableScalars = reachableScalarRefs([...surface.commands, ...surface.events, ...surface.views], typesByRef);
   const reachableEnums = reachableEnumRefs([...surface.commands, ...surface.events, ...surface.views], typesByRef);
+  // GH #612: where each command and view belongs, from the one derivation the generator uses.
+  const idByRef = new Map([...refs.refById].map(([id, ref]) => [ref, id]));
+  const resolved = resolveResources(model);
+  const operation = (el: ElementExport): ApiSurfaceOperation => {
+    const r = resolved.get(idByRef.get(el.ref) ?? "");
+    return {
+      ...surfaceElement(el, model.typesByName, model.scalarsByName, model.enumsByName),
+      context: r?.context ?? null,
+      resource: r?.resource ?? null,
+    };
+  };
   return {
     file,
     modelKey: doc.model.key,
-    commands: surface.commands.map((el) => surfaceElement(el, model.typesByName, model.scalarsByName, model.enumsByName)),
+    commands: surface.commands.map(operation),
     events: surface.events.map((el) => surfaceElement(el, model.typesByName, model.scalarsByName, model.enumsByName)),
-    views: surface.views.map((el) => surfaceElement(el, model.typesByName, model.scalarsByName, model.enumsByName)),
+    views: surface.views.map(operation),
     types: doc.model.types
       .filter((t) => reachable.has(t.ref))
       .map((t) => ({

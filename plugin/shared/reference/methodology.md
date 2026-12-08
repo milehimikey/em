@@ -365,6 +365,20 @@ drift into **CRUD laid on a timeline**; these rules stop that. Quoted lines are 
   the parent. A sub-resource schema shared across parent types is one event per parent on the parent's
   context, not a shared aggregate — check the spec's event reference, not its resource section. Where
   two slices record the same fact, repeat the event bare (same name, same context). *(em ruling)*
+  - **What counts as a check against the parent.** A rule the child's command can decide only by
+    reading the parent's recorded state, and that must hold at the moment it decides: the parent is in
+    a state that allows the change (*no line is added to a submitted order*), a limit counted across
+    the parent's children (*at most five lines*), or uniqueness among siblings (*no two values with
+    the same name*). Not a check against the parent: a rule about the child's own fields (*quantity is
+    positive*), or a reference that only has to exist (*the order names a customer*). The first needs
+    no other state; the second can be read from a view and may be a moment out of date.
+  - **One aggregate, or wider.** A context is one consistency boundary: the events one decision may
+    need to read together. It is **one aggregate** when every command in it decides from one entity's
+    own events. It is **wider** — a parent and its parts — when a part's command needs a check against
+    the parent; the parts then have no context of their own. Two entities whose commands never read
+    each other's state to decide are two contexts, even when one refers to the other or the spec nests
+    one under the other's path. A context is never a whole subsystem or team area: that is the model.
+    *(draft, GH #612 — owner to edit)*
 - **Repeat the view after every command that changes it** (`again`, span-1 — see State View above), so
   the reader sees the information arrive rather than a view at the end. **A continuation names only
   what changed:** `view X again from "E"` lists the event(s) that changed the view since the previous
@@ -576,8 +590,9 @@ each view to the events that feed it.
 - Output: `view` elements with their `from "Event"` sources.
 
 ### Step 5 — Swimlanes & Apply the Patterns  *(model)*
-Organize elements into swimlanes: one **persona** row per actor, one **context** (bounded
-context / aggregate) row per event family. Classify every slice as one of the **4 patterns** and
+Organize elements into swimlanes: one **persona** row per actor, one **context** row per consistency
+boundary (one aggregate, or a parent and its parts — see "Write side: children belong in the parent's
+context" above). Classify every slice as one of the **4 patterns** and
 wire them correctly — especially **share the slice between every automation or translation and the
 command it triggers** (the read model it watches, if any, stays in the slice before). A translation
 or automation never records an event directly; it triggers a command.

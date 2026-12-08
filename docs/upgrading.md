@@ -688,7 +688,9 @@ No action needed: a model with no clause generates a byte-identical contract. **
 
 ### GH #612: one interface per resource, opt-in
 
-Not merged yet. The pull request for GH #612 replaces this line.
+New model header clause, new view clause, three new `em validate` errors, and `em api surface` schema 1.2 → **1.3** ([dsl.md](dsl.md#one-interface-per-resource)). `model "Shop" api per-resource` makes `em api generate` emit one `interface <Context>` per resource, holding that resource's public commands and views together, in place of `interface Commands` and `interface Views`. Public events stay in `interface Events`. A command's resource is its own context. A view's resource is the context of its first source, or the context named by a new `resource <Context>` clause on the view. `em api surface --json` adds `context` and `resource` to every command and view, on every model. `em export` adds `model.api` and, on each element, `resource`, inside schema 1.24 (no second bump). `em api check --base` reports an op that moved to another interface as `breaking`. Additive.
+
+No action needed: a model with no `api` clause generates a byte-identical contract. **Readers of `em api surface --json`** that check `apiSurfaceSchemaVersion` for an exact match need `1.3`. **`human:` if a view's name ends in a lowercase `resource` and one more word** (`view Shared resource pool`), that ending is now read as the clause and `em validate` reports `view-resource-unknown-context`: rename the view. **If you add the clause,** run `em api generate` and update every binding file that names an op through `Commands` or `Views` (`Shop.Commands.submitOrder` becomes `Shop.Orders.submitOrder`); fix any `api-resource-unresolved` or `api-resource-name-collision` error first.
 
 ### GH #595: `em validate` reads accepted findings
 

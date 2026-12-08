@@ -62,6 +62,8 @@ slice "T" {
         slug: "do-thing",
         fields: [{ name: "a", type: { kind: "scalar", scalar: "string", base: null, tsType: "string", array: false }, optional: false, tag: false, assigned: false, renamedFrom: null }],
         invariants: null,
+        context: "D",
+        resource: "D",
       },
     ]);
     expect(r.events[0]).toMatchObject({ name: "Thing Done", slug: "thing-done" });
@@ -71,6 +73,58 @@ slice "T" {
   it("omits a non-public element entirely", () => {
     const r = report(`slice "S" {\n  command Do public\n  command Other\n  event Done @D\n}\n`);
     expect(r.commands.map((c) => c.name)).toEqual(["Do"]);
+  });
+});
+
+describe("context and resource on every command and view (GH #612, schema 1.3)", () => {
+  const BODY = `context Orders
+context Billing
+slice "Submit" {
+  command Submit Order public
+  event Order Submitted @Orders public
+}
+slice "Invoice" {
+  command Raise Invoice public
+  event Invoice Raised @Billing
+}
+slice "Open" {
+  view Open Orders public from "Order Submitted"
+}
+slice "Ledger" {
+  view Ledger resource Orders public from "Invoice Raised", "Order Submitted"
+}
+slice "Loose" {
+  command Poke public
+}
+slice "Orphan" {
+  view Orphan public
+}
+`;
+  const where = (r: ReturnType<typeof report>) =>
+    [...r.commands, ...r.views].map((e) => `${e.slug}: ${e.context} / ${e.resource}`);
+  const WANT = [
+    "submit-order: Orders / Orders",
+    "raise-invoice: Billing / Billing",
+    "poke: null / null",
+    "open-orders: Orders / Orders",
+    "ledger: Billing / Orders",
+    "orphan: null / null",
+  ];
+
+  it("reports both whether or not the model header opts in; events carry neither", () => {
+    const plain = report(`model "Shop"\n${BODY}`);
+    expect(where(plain)).toEqual(WANT);
+    expect(Object.keys(plain.commands[0])).toEqual(["name", "slug", "fields", "invariants", "context", "resource"]);
+    expect(Object.keys(plain.events[0])).toEqual(["name", "slug", "fields", "invariants"]);
+    // `api per-resource` changes the contract, not what the surface says.
+    const optedIn = `model "Shop" api per-resource\n${BODY}`;
+    const { model, refs, diagnostics } = compile(optedIn);
+    expect(where(buildApiSurfaceReport(model, refs, diagnostics, optedIn, "model.em"))).toEqual(WANT);
+  });
+
+  it("a view's `resource` clause is reported as written even when it names no context (validate refuses that model)", () => {
+    const r = report(`slice "S" {\n  command Do\n  event Done @D\n}\nslice "T" {\n  view Things resource Nowhere public from "Done"\n}\n`);
+    expect(r.views[0]).toMatchObject({ context: "D", resource: "Nowhere" });
   });
 });
 

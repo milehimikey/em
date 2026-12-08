@@ -675,6 +675,28 @@ export const RULES = {
     fix: "Rename one of them (or drop `public` from one): a consumer's `consumes <model>:<kind>.<slug>` must name exactly one element.",
     usageCategory: "public name not unique",
   },
+  // GH #612: resources. A view's `resource <Context>` clause must name a context of the model
+  // (checked on every model). The other two fire only under the header's `api per-resource`,
+  // where `em api generate` emits one interface per resource: every public command and view
+  // needs a resource, and no two declarations in the contract may share an interface's name.
+  "view-resource-unknown-context": {
+    severity: "error",
+    title: "`resource` names no context",
+    fix: "Name one of the model's contexts in the view's `resource` clause (quote a name of several words), or declare the context.",
+    usageCategory: "view resource names unknown context",
+  },
+  "api-resource-unresolved": {
+    severity: "error",
+    title: "Public command or view has no resource",
+    fix: "Add `resource <Context>` to the view, or record an event in the command's slice; `api per-resource` needs a context to choose the interface.",
+    usageCategory: "public operation has no resource",
+  },
+  "api-resource-name-collision": {
+    severity: "error",
+    title: "Resource interface name collides",
+    fix: "Rename the context or the declaration it collides with: `api per-resource` names each interface after its context, and `Events` is taken.",
+    usageCategory: "resource interface name collision",
+  },
   // MIL-234: an `owner "..."` entry on the model header that is not a CODEOWNERS handle. A
   // warning, not an error: MIL-235's manifest migration writes the 1.0 manifest's free-text
   // owner onto the header as-is, and a 1.13 estate must keep validating clean. `em system

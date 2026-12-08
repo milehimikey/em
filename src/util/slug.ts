@@ -36,3 +36,13 @@ export function dedupe(id: string, used: Set<string>, sep: string): string {
   used.add(candidate);
   return candidate;
 }
+
+/** em element/type/context names are free text; TypeSpec model/interface names are PascalCase.
+ *  Shared by `em api generate` (emit/api.ts) and the per-resource interface rules
+ *  (model/resources.ts, GH #612) so both name a declaration the same way. */
+export function pascalCase(name: string): string {
+  const words = name.match(/[A-Za-z0-9]+/g) ?? [];
+  const joined = words.map((w) => w[0].toUpperCase() + w.slice(1)).join("");
+  if (joined.length === 0) return "Unnamed";
+  return /^[0-9]/.test(joined) ? `_${joined}` : joined;
+}

@@ -33,6 +33,7 @@ import {
 } from "./storylines.js";
 import { classifySlicePattern } from "../catalog/classify.js";
 import { shapeDiagnostics, writeReadDistanceDiagnostics } from "./shapeLint.js";
+import { resourceProblems } from "./resources.js";
 import { kebabSlug } from "../util/slug.js";
 
 export type Severity = "error" | "warning";
@@ -1263,6 +1264,15 @@ export function validate(model: NormalizedModel, grid: Grid, refs: RefsResult): 
       message: formatUnresolvedPublicField(f),
       line: f.line,
       refs: [f.owner.kind === "type" ? refs.refByTypeId.get(f.owner.id)! : refs.refById.get(f.owner.id)!],
+    });
+  }
+
+  // GH #612: a view's `resource` clause must name a context; under `api per-resource` every
+  // public command and view needs a resource, and each resource a usable interface name.
+  for (const p of resourceProblems(model)) {
+    pushDiag(diags, p.code, {
+      message: p.message,
+      ...(p.element ? { line: p.element.line, refs: [refOf(p.element.id)] } : {}),
     });
   }
 

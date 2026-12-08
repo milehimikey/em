@@ -1980,6 +1980,94 @@ describe("model header namespace (GH #611)", () => {
   });
 });
 
+// GH #612: `api per-resource` on the header, and `resource <Context>` on a view.
+describe("model header `api` clause and view `resource` clause (GH #612)", () => {
+  const view = (line: string) => parse(`slice "S" {\n  ${line}\n}\n`).slices[0].elements[0];
+
+  it("parses `api per-resource` after a quoted or an unquoted name, in any order with the other clauses", () => {
+    expect(parse(`model "Shop" api per-resource\n`)).toMatchObject({ name: "Shop", api: "per-resource", owner: [], namespace: null });
+    expect(parse(`model Shop api per-resource\n`)).toMatchObject({ name: "Shop", api: "per-resource" });
+    const want = { name: "Shop", owner: ["@acme/shop"], namespace: "ShopApi", api: "per-resource" };
+    for (const clauses of [
+      `owner "@acme/shop" namespace "ShopApi" api per-resource`,
+      `owner "@acme/shop" api per-resource namespace "ShopApi"`,
+      `api per-resource owner "@acme/shop" namespace "ShopApi"`,
+      `namespace "ShopApi" api per-resource owner "@acme/shop"`,
+    ]) {
+      expect(parse(`model "Shop" ${clauses}\n`), clauses).toMatchObject(want);
+      expect(parse(`model Shop ${clauses}\n`), clauses).toMatchObject(want);
+    }
+  });
+
+  it("leaves `api` null without the clause, and never splits a name that only contains the word", () => {
+    expect(parse(`model "Shop"\n`).api).toBeNull();
+    expect(parse(`slice "S" {\n  command Do\n}\n`).api).toBeNull();
+    expect(parse(`model "Public api"\n`)).toMatchObject({ name: "Public api", api: null });
+    expect(parse(`model "Shop api per-resource"\n`)).toMatchObject({ name: "Shop api per-resource", api: null });
+    // After an unquoted name, only `api per-…` is a clause.
+    expect(parse(`model Payments api gateway\n`)).toMatchObject({ name: "Payments api gateway", api: null });
+    expect(parse(`model Public api\n`)).toMatchObject({ name: "Public api", api: null });
+    expect(parse(`model Payments api gateway owner "@acme/pay"\n`)).toMatchObject({ name: "Payments api gateway", owner: ["@acme/pay"], api: null });
+    // Case-sensitive, like `owner` and `namespace`.
+    expect(parse(`model Shop Api per-resource\n`)).toMatchObject({ name: "Shop Api per-resource", api: null });
+  });
+
+  it("refuses an unknown value, a missing value and a repeat, with exact messages", () => {
+    const unknown = (v: string) => `line 1: unknown \`api\` value '${v}' — the only one is \`per-resource\` (\`model "Name" api per-resource\`)`;
+    expect(() => parse(`model "Shop" api per-context\n`)).toThrow(unknown("per-context"));
+    expect(() => parse(`model "Shop" api flat\n`)).toThrow(unknown("flat"));
+    expect(() => parse(`model "Shop" owner "@acme/shop" api Per-Resource\n`)).toThrow(unknown("Per-Resource"));
+    expect(() => parse(`model Shop api per-resourse\n`)).toThrow(unknown("per-resourse"));
+    expect(() => parse(`model "Shop" api\n`)).toThrow('line 1: `api` needs a value — the only one is `per-resource` (`model "Name" api per-resource`)');
+    expect(() => parse(`model "Shop" api per-resource api per-resource\n`)).toThrow(
+      "line 1: unrecognized text after the `api` clause: 'api per-resource'",
+    );
+    expect(() => parse(`model "Shop" api per-resource extra\n`)).toThrow("line 1: unrecognized text after the `api` clause: 'extra'");
+  });
+
+  it("reads a view's `resource` clause, bare or quoted, wherever a clause may stand", () => {
+    expect(view(`view Ledger resource Billing`)).toMatchObject({ name: "Ledger", resource: "Billing" });
+    expect(view(`view Ledger resource "Order Management"`)).toMatchObject({ name: "Ledger", resource: "Order Management" });
+    expect(view(`view Ledger from "Invoice Raised" resource Billing`)).toMatchObject({ name: "Ledger", from: ["Invoice Raised"], resource: "Billing" });
+    expect(view(`view Ledger resource Billing from "Invoice Raised", "Order Submitted"`)).toMatchObject({
+      name: "Ledger",
+      from: ["Invoice Raised", "Order Submitted"],
+      resource: "Billing",
+    });
+    expect(view(`view Ledger resource Billing public from "Invoice Raised" updates from "Invoice Voided"`)).toMatchObject({
+      name: "Ledger",
+      public: true,
+      from: ["Invoice Raised", "Invoice Voided"],
+      updatesFrom: ["Invoice Voided"],
+      resource: "Billing",
+    });
+    expect(view(`view Ledger public resource "Order Management" from "Invoice Raised" { total: decimal }`)).toMatchObject({
+      name: "Ledger",
+      public: true,
+      resource: "Order Management",
+    });
+    expect(view(`view Ledger from "Invoice Raised" { total: decimal } resource Billing`)).toMatchObject({ name: "Ledger", resource: "Billing" });
+    expect(view(`view Ledger resource Billing again`)).toMatchObject({ name: "Ledger", again: true, resource: "Billing" });
+    expect(view(`view Ledger`).resource).toBeUndefined();
+  });
+
+  it("keeps the word in a name where it is not a clause, and refuses the quoted form off a view", () => {
+    // Title case is a name; so is the bare word with nothing after it, or mid-name.
+    expect(view(`view Resource Usage`)).toMatchObject({ name: "Resource Usage" });
+    expect(view(`view Resource Usage`).resource).toBeUndefined();
+    expect(view(`view Shared resource`)).toMatchObject({ name: "Shared resource" });
+    expect(view(`view Shared resource pool usage`)).toMatchObject({ name: "Shared resource pool usage" });
+    // On another kind the bare words are always the name.
+    expect(view(`event Released resource lock`)).toMatchObject({ kind: "event", name: "Released resource lock" });
+    expect(view(`command Free resource pool`)).toMatchObject({ kind: "command", name: "Free resource pool" });
+    expect(() => view(`command Submit Order resource "Orders"`)).toThrow(
+      "line 2: `resource` is only valid on view — a command's resource is always its own context",
+    );
+    expect(() => view(`view Ledger resource ""`)).toThrow("line 2: `resource` needs a context name");
+    expect(() => view(`view Ledger resource "Billing`)).toThrow("line 2: unterminated string literal in 'resource' clause");
+  });
+});
+
 // MIL-265: first-class invariants — a standalone `invariant` line after a command or event.
 describe("standalone `invariant` line (MIL-265)", () => {
   const PLACEMENT = "`invariant` is only valid after a command or event — a rule guards the decision that records a fact";

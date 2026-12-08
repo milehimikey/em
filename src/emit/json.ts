@@ -251,6 +251,12 @@ export const GENERATOR_VERSION: string = JSON.parse(
 //    written (one TypeSpec namespace name, dots allowed: `"OperationsApi"`, `"Acme.Operations"`),
 //    `null` when the header has none. It is the namespace `em api generate` writes; with `null`
 //    the generator derives the namespace from `model.name` exactly as before. Always present.
+//  - GH #612: `model.api: "per-resource" | null` — the header's `api per-resource` clause, `null`
+//    when the header has none (the contract then keeps `interface Commands`/`interface Views`).
+//    Every element gains `resource: string | null` — a view's `resource <Context>` clause as
+//    written, `null` on a view without one and on every other kind. The resolved resource of a
+//    command or view (clause or default) is `em api surface`'s to report, not the export's.
+//    Both always present.
 // Additive-only.
 export const SCHEMA_VERSION = "1.24";
 
@@ -308,6 +314,9 @@ export interface ElementExport {
   updatesFrom: { name: string; ref: string | null }[] | null;
   persona: string | null;
   context: string | null;
+  /** GH #612, schema 1.24: a view's `resource <Context>` clause as written; `null` on a view
+   *  without one and on every other kind. */
+  resource: string | null;
   again: boolean;
   public: boolean;
   tags: TagExport[] | null;
@@ -421,6 +430,8 @@ export interface ExportDoc {
     owner: string[];
     /** GH #611, schema 1.24: the header's `namespace "Name"` clause as written; `null` when none. */
     namespace: string | null;
+    /** GH #612, schema 1.24: the header's `api per-resource` clause; `null` when none. */
+    api: "per-resource" | null;
     personas: string[];
     contexts: string[];
     hasAutomation: boolean;
@@ -777,6 +788,8 @@ export function buildExportDoc(
             : null,
         persona: el.persona ?? null,
         context: el.context ?? null,
+        // GH #612, schema 1.24 — see SCHEMA_VERSION's own doc comment.
+        resource: el.kind === "view" ? el.resource ?? null : null,
         again: el.again === true,
         public: el.public === true,
         tags: tagsOf(el),
@@ -822,6 +835,7 @@ export function buildExportDoc(
       owner: [...(model.owner ?? [])],
       // GH #611, schema 1.24 — see SCHEMA_VERSION's own doc comment.
       namespace: model.namespace ?? null,
+      api: model.api ?? null,
       personas: model.personas,
       contexts: model.contexts,
       hasAutomation: model.hasAutomation,
