@@ -104,9 +104,9 @@ export function semanticEdges(model: NormalizedModel): SemanticEdge[] {
   //   automation from read model(s) -> view  -> automation
   // An `updates from` source (view only) is the same resolved event -> view connection with
   // source "updates-from": the event keeps rows current or removes them instead of putting
-  // work on the list, so the renderer lists it in the legend and never draws it as an arrow
-  // (render/drawEdges.ts skips it like "loops-to"). `from` holds the union, with the
-  // `updates from` names last, so a name in both lists keeps its drawn "from" edge.
+  // work on the list, so the renderer lists it in the legend and draws it dashed (GH #589;
+  // render/drawEdges.ts, `--hide-updates-from` leaves it out). `from` holds the union, with the
+  // `updates from` names last, so a name in both lists keeps its solid "from" edge.
   for (const el of model.elements) {
     const updates = new Set((el.updatesFrom ?? []).map(normalizeName));
     for (const name of el.from ?? []) {

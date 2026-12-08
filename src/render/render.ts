@@ -23,7 +23,9 @@ import { SliceDoc } from "../catalog/sliceDoc.js";
 import { Grid, headerCellId } from "../layout/grid.js";
 import { classifySlicePattern, slicePatternLabel } from "../catalog/classify.js";
 import { fitCanvas, parseNodeRects, parseNodeTextRows, Rect } from "./svgGeometry.js";
-import { buildEdgeOverlay } from "./drawEdges.js";
+import { buildEdgeOverlay, DrawOptions } from "./drawEdges.js";
+
+export type { DrawOptions } from "./drawEdges.js";
 import {
   buildNoteMarkers,
   buildIssueMarkers,
@@ -74,6 +76,7 @@ export function composeSvg(
   grid: Grid,
   baseDir: string,
   outDir: string,
+  draw: DrawOptions = {},
 ): string {
   // GH #421: a note path is relative to the file that declares the element — a storyline folder for
   // a storyline model's slice, the root for a root slice.
@@ -87,7 +90,7 @@ export function composeSvg(
     f ? { ...f.doc, html: rewriteDocLinks(f.doc.html, baseDir, outDir) } : null,
   );
   const docHrefs = files.map((f) => (f ? noteHref(f.path, baseDir, outDir) : null));
-  return withOverlays(rawSvg, model, grid, hrefOf, docs, docHrefs);
+  return withOverlays(rawSvg, model, grid, hrefOf, docs, docHrefs, draw);
 }
 
 /** Serialize a composed SVG string to `outPath` in the requested format — split out
@@ -182,10 +185,11 @@ export async function renderDot(
   outPath: string,
   format = formatFromPath(outPath),
   baseDir = process.cwd(),
+  draw: DrawOptions = {},
 ): Promise<void> {
   const outDir = dirname(outPath);
   const raw = await layoutDot(dot);
-  const svg = composeSvg(raw, model, grid, baseDir, outDir);
+  const svg = composeSvg(raw, model, grid, baseDir, outDir, draw);
   await writeRendered(svg, outPath, format);
 }
 
@@ -271,6 +275,7 @@ function withOverlays(
   hrefOf: (el: Element) => string,
   docs: (SliceDoc | null)[],
   docHrefs: (string | null)[] = docs.map(() => null),
+  draw: DrawOptions = {},
 ): string {
   const rects = parseNodeRects(
     svg,
@@ -290,7 +295,7 @@ function withOverlays(
     if (lead && lead !== el.id && r) rects.set(el.id, r);
   }
   const anchors = alternativeRowAnchors(svg, model, leadByGroup, rects);
-  const { defs, group, bbox } = buildEdgeOverlay(model, rects, anchors);
+  const { defs, group, bbox } = buildEdgeOverlay(model, rects, anchors, draw);
   const notes = buildNoteMarkers(model, rects, hrefOf);
   const issues = buildIssueMarkers(model, rects);
   const divergences = buildDivergenceMarkers(model, rects);
@@ -323,7 +328,7 @@ function withOverlays(
   // last children of that group, making them the topmost clickable layer.
   out = out.replace(/(<\/g>\s*)(<\/svg>)/, (m) => bands + notes + issues + divergences + loopsTo + m);
   // grow the canvas and append the legend below the diagram (root coords)
-  out = appendNoteLegend(out, model, hrefOf);
+  out = appendNoteLegend(out, model, hrefOf, !draw.hideUpdatesFrom);
   out = appendStatusLegend(out, grid, statuses);
   // last: every slice header becomes a link to its doc with a readable tooltip — after every
   // step that keys on the header's `<title>__hdr_N</title>` id (status colors, rect parsing)

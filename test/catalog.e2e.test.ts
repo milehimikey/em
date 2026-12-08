@@ -121,6 +121,27 @@ slice "Place Order" {
     expect(second).not.toContain("Let customers place orders.");
   });
 
+  it("draws `updates from` links in the main and slice diagrams; hideUpdatesFrom gives main's picture back (GH #589)", async () => {
+    // test/fixtures/gh589: the *.main.svg files are what main rendered before GH #589.
+    const src = readFileSync("test/fixtures/gh589/shed.em", "utf8");
+    const shedFile = join(dir, "shed.em");
+    writeFileSync(shedFile, src);
+    const { model, grid, dot, refs } = compile(src);
+    const dashed = (svg: string) => (svg.match(/stroke-dasharray="5 4" d=/g) ?? []).length;
+
+    await buildCatalog([{ file: shedFile, model, grid, dot, refs }], { outDir: join(dir, "out-shed") });
+    expect(dashed(readFileSync(join(dir, "out-shed", "shed", "diagram.svg"), "utf8"))).toBe(4);
+    expect(dashed(readFileSync(join(dir, "out-shed", "shed", "slices", "overdue-loans-to-notify.svg"), "utf8"))).toBe(3);
+
+    await buildCatalog([{ file: shedFile, model, grid, dot, refs }], { outDir: join(dir, "out-shed-hidden"), hideUpdatesFrom: true });
+    expect(readFileSync(join(dir, "out-shed-hidden", "shed", "diagram.svg"), "utf8")).toBe(
+      readFileSync("test/fixtures/gh589/full.main.svg", "utf8"),
+    );
+    expect(readFileSync(join(dir, "out-shed-hidden", "shed", "slices", "overdue-loans-to-notify.svg"), "utf8")).toBe(
+      readFileSync("test/fixtures/gh589/slices/slice-view.main.svg", "utf8"),
+    );
+  });
+
   it("copies an author-provided slices/<key>.svg sibling instead of building one", async () => {
     // A hand-placed (or `em render --slice`-authored) diagram next to the .em
     // file — deliberately distinguishable content so the assertion can't pass

@@ -712,7 +712,9 @@ Two new advisory shape lints ([validation.md](validation.md#shape)). `write-far-
 
 ### GH #589: `updates from` links are drawn
 
-Not merged yet. The pull request for GH #589 replaces this line.
+A view's `updates from` sources are drawn ([dsl.md](dsl.md#updates-from), [cli.md](cli.md#em-render-file)); 1.21.0 to 1.24.0 listed them in the "Kept current by" legend and drew nothing (GH #414, reversed for drawing by the owner on 2026-12-07). The link is dashed, thinner and a paler tint of a `from` link's colour, so the event that puts a row on the list still reads as the story and an event that only keeps a row current no longer looks unread. It applies to `em render` (full, `--slice`, `--storyline`, `--map` with or without `--full-model`), `em watch` (with or without `--serve`) and `em catalog`. A `--slice` diagram of a State View gains one source column per `updates from` event. The legend section stays and gains a dashed sample beside its heading. A source outside a `--storyline` render has no box there, so that link is still not drawn (GH #625 covers a stub for it). **Every committed diagram of a model that uses `updates from` changes on re-render**; a model without the clause renders the same bytes as before. No export or other JSON schema changes: `model.edges` already carried `source: "updates-from"`.
+
+**Human:** re-render and commit the diagrams (`em render`, each `--slice` diagram of a view with `updates from`, `--map`). To keep the old picture, pass `--hide-updates-from` to `em render`, `em watch` or `em catalog`: the output is then byte for byte what 1.24.0 rendered. `em upgrade` changes nothing.
 
 ### GH #596: one command that records two events in one lane
 

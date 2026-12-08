@@ -31,6 +31,7 @@ import { resolveFromSources } from "../model/edges.js";
 import { Grid, LayoutOptions, layout } from "../layout/grid.js";
 import { emitDot } from "../emit/dot.js";
 import { classifySlicePattern } from "../catalog/classify.js";
+import { DrawOptions } from "./drawEdges.js";
 
 export interface SliceDiagramResult {
   model: NormalizedModel;
@@ -44,11 +45,11 @@ export interface SliceDiagramResult {
 export function buildSliceDiagram(
   model: NormalizedModel,
   sliceIndex: number,
-  opts: LayoutOptions = {},
+  opts: LayoutOptions & DrawOptions = {},
 ): SliceDiagramResult {
   const slice = model.slices[sliceIndex];
   const pattern = classifySlicePattern(slice);
-  const columns = mergeColumns(collectColumns(model, sliceIndex, pattern));
+  const columns = mergeColumns(collectColumns(model, sliceIndex, pattern, !!opts.hideUpdatesFrom));
   const synthetic = assembleSyntheticModel(model, columns, slice.name);
   const grid = layout(synthetic, opts);
   const dot = emitDot(synthetic, grid);
@@ -62,12 +63,17 @@ interface SyntheticColumn {
   elements: Element[];
 }
 
-function collectColumns(model: NormalizedModel, sliceIndex: number, pattern: string): SyntheticColumn[] {
+function collectColumns(
+  model: NormalizedModel,
+  sliceIndex: number,
+  pattern: string,
+  hideUpdatesFrom: boolean,
+): SyntheticColumn[] {
   switch (pattern) {
     case "state-change":
       return columnsForStateChange(model, sliceIndex);
     case "state-view":
-      return columnsForStateView(model, sliceIndex);
+      return columnsForStateView(model, sliceIndex, hideUpdatesFrom);
     case "automation":
     case "translation":
       return columnsForReaction(model, sliceIndex);
@@ -89,14 +95,16 @@ function columnsForStateChange(model: NormalizedModel, i: number): SyntheticColu
  *  real source Elements (same rule semanticEdges uses) — one column per distinct
  *  origin slice, so a multi-source view (e.g. a dashboard reading two events from
  *  two different, possibly far-apart slices) naturally gets one column per source,
- *  not a single blown-out column. */
-function columnsForStateView(model: NormalizedModel, i: number): SyntheticColumn[] {
+ *  not a single blown-out column. An `updates from` source gets its column like any other
+ *  (GH #589; its link is the dashed one), unless `--hide-updates-from` asked for the picture
+ *  without them. */
+function columnsForStateView(model: NormalizedModel, i: number, hideUpdatesFrom: boolean): SyntheticColumn[] {
   const slice = model.slices[i];
   const cols: SyntheticColumn[] = [];
   for (const view of slice.elements.filter((e) => e.kind === "view")) {
     const updates = new Set((view.updatesFrom ?? []).map(normalizeName));
     for (const name of view.from ?? []) {
-      if (updates.has(normalizeName(name))) continue; // `updates from`: legend only, no source column
+      if (hideUpdatesFrom && updates.has(normalizeName(name))) continue; // legend only, no source column
       for (const src of resolveFromSources(model, view, name)) {
         cols.push({ sourceSliceIndex: src.sliceIndex, elements: [src] });
       }
