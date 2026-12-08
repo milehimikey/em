@@ -478,7 +478,7 @@ function ciBlockFiles(args: CiInitArgs, ctx: UpgradeContext, repos: readonly Rep
  *  patches the managed block of a file that already exists, so this never reaches disk there. */
 const SYSTEM_MANIFEST_ARG = "system.yaml";
 
-function ciBlockPlans(ctx: UpgradeContext): { ciPath: string; ciStale: boolean; pathsOnly?: boolean; conformPath: string; conformStale: boolean; args: CiInitArgs | null; blocked?: string; repos?: RepoCheckout[] } {
+function ciBlockPlans(ctx: UpgradeContext): { ciPath: string; ciStale: boolean; pathsOnly?: boolean; conformPath: string; conformStale: boolean; args: CiInitArgs | null; blocked?: string; repos?: RepoCheckout[]; conformHeld?: string } {
   const ciPath = ciWorkflowPath(ctx.repoRoot);
   const conformPath = conformWorkflowPath(ctx.repoRoot);
   if (!existsSync(ciPath)) return { ciPath, ciStale: false, conformPath, conformStale: false, args: null };
@@ -486,13 +486,12 @@ function ciBlockPlans(ctx: UpgradeContext): { ciPath: string; ciStale: boolean; 
   if (!extracted.args) return { ciPath, ciStale: false, conformPath, conformStale: false, args: null, blocked: "blocked" in extracted ? extracted.blocked : undefined };
   const args = extracted.args;
   const multi = args.models !== null;
-  // GH #616: only a conformance workflow needs the code repositories, so a project with none is
-  // never held up by a model that does not compile.
+  // GH #616: only a conformance workflow needs the code repositories. While they cannot be worked
+  // out (the model has errors), that one file is left as it is — regenerating it without them
+  // would drop its checkouts — and em-ci.yml is refreshed as usual.
   const found = existsSync(conformPath) ? ciBlockRepos(args, ctx) : null;
-  if (found !== null && !found.ok) {
-    return { ciPath, ciStale: false, conformPath, conformStale: false, args: null, blocked: `${found.message}, or run \`em ci init\` by hand` };
-  }
-  const repos = found?.checkouts ?? [];
+  const conformHeld = found !== null && !found.ok ? `em-conform.yml left as it is: ${found.message}` : undefined;
+  const repos = found !== null && found.ok ? found.checkouts : [];
   const files = ciBlockFiles(args, ctx, repos);
 
   const ciStatus = planCiFile(ciPath, files.ci[0], files.ci[1], CI_WORKFLOW_MARKER, false, multi);
@@ -502,30 +501,31 @@ function ciBlockPlans(ctx: UpgradeContext): { ciPath: string; ciStale: boolean; 
   const ciStale = ciStatus.kind === "stale" || pathsStale;
 
   let conformStale = false;
-  if (existsSync(conformPath)) {
+  if (existsSync(conformPath) && conformHeld === undefined) {
     const conformStatus = planCiFile(conformPath, files.conform[0], files.conform[1], CONFORM_WORKFLOW_MARKER, false, multi);
     conformStale = conformStatus.kind === "stale";
   }
-  return { ciPath, ciStale, pathsOnly: pathsStale && ciStatus.kind === "ok", conformPath, conformStale, args, repos };
+  return { ciPath, ciStale, pathsOnly: pathsStale && ciStatus.kind === "ok", conformPath, conformStale, args, repos, conformHeld };
 }
 
 function detectCiBlock(ctx: UpgradeContext): StepDetection {
-  const { ciPath, ciStale, pathsOnly, conformStale, args, blocked } = ciBlockPlans(ctx);
+  const { ciPath, ciStale, pathsOnly, conformStale, args, blocked, conformHeld } = ciBlockPlans(ctx);
   if (!existsSync(ciPath)) return { applicable: false, reason: "no .github/workflows/em-ci.yml — em upgrade never creates one" };
   if (!args && blocked) return { applicable: false, reason: blocked };
   if (!args) return { applicable: false, reason: "can't determine the <model>/--tests arguments em-ci.yml was generated with — run `em ci init <model>` by hand if it needs refreshing" };
+  if (!ciStale && conformHeld !== undefined) return { applicable: false, reason: conformHeld };
   if (!ciStale && !conformStale) return { applicable: false, reason: "generated CI block(s) already match the installed em" };
   if (pathsOnly && !conformStale) return { applicable: true, reason: "em-ci.yml pull_request paths filter is a list an earlier em generated" };
   return { applicable: true, reason: "generated CI block(s) are stale" };
 }
 
 function applyCiBlock(ctx: UpgradeContext): StepApplyOutcome {
-  const { ciPath, ciStale, conformPath, conformStale, args, repos = [] } = ciBlockPlans(ctx);
+  const { ciPath, ciStale, conformPath, conformStale, args, repos = [], conformHeld } = ciBlockPlans(ctx);
   if (!args || (!ciStale && !conformStale)) return { ok: false, message: "nothing to refresh" };
   const multi = args.models !== null;
   const files = ciBlockFiles(args, ctx, repos);
   const changedFiles: string[] = [];
-  const notes: string[] = [];
+  const notes: string[] = conformHeld !== undefined ? [conformHeld] : [];
   if (ciStale) {
     applyCiFile(ciPath, planCiFile(ciPath, files.ci[0], files.ci[1], CI_WORKFLOW_MARKER, false, multi));
     applyCiPullRequestPathsRefresh(ciPath);

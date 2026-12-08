@@ -543,7 +543,23 @@ describe("ci-block step — code repositories in the conformance job (GH #616)",
     const before = readFileSync(conformWorkflowPath(dir), "utf8");
     const step = detectUpgrade(makeCtx(dir, packagedSkillsRoot, CLEAN_SOURCE)).steps.find((s) => s.id === "ci-block")!;
     expect(step.applicable).toBe(false);
-    expect(step.reason).toContain("cannot work out which repositories");
+    expect(step.reason).toContain("em-conform.yml left as it is: cannot work out which repositories");
+    expect(readFileSync(conformWorkflowPath(dir), "utf8")).toBe(before);
+  });
+
+  it("still refreshes em-ci.yml then, leaving the conformance workflow as it is and saying so", () => {
+    const { dir, packagedSkillsRoot } = repoWith("git@github.com:acme/checkout-svc.git", "this is not a model {");
+    writeFileSync(ciWorkflowPath(dir), buildCiWorkflowFile("checkout.em", "test", "1.9.0"));
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "an older em-ci.yml");
+    const before = readFileSync(conformWorkflowPath(dir), "utf8");
+    const ctx = makeCtx(dir, packagedSkillsRoot, CLEAN_SOURCE);
+    expect(detectUpgrade(ctx).steps.find((s) => s.id === "ci-block")!.applicable).toBe(true);
+    const result = applyUpgrade(ctx);
+    const applied = result.ok ? result.applied.find((s) => s.id === "ci-block") : undefined;
+    expect(applied?.changedFiles.map((f) => basename(f))).toEqual(["em-ci.yml"]);
+    expect(applied?.notes?.[0]).toContain("em-conform.yml left as it is: cannot work out which repositories");
+    expect(readFileSync(ciWorkflowPath(dir), "utf8")).toContain(`@milehimikey/em@${INSTALLED_VERSION} `);
     expect(readFileSync(conformWorkflowPath(dir), "utf8")).toBe(before);
   });
 });

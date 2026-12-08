@@ -6763,8 +6763,9 @@ The mechanical steps, in this fixed order:
    `em-ci.yml` was generated with. Only touches a file that already carries the markers — never
    creates a workflow the repo didn't ask for. For a model whose code is in other repositories
    it adds the code-repository checkouts to the conformance block as `em ci init` does (GH #616),
-   reports a remote that is not on github.com as a note, and is not applicable (saying why)
-   while the model's repositories cannot be worked out. Directly after it, **`api-contract-missing`**
+   and reports a remote that is not on github.com as a note. While the model's repositories
+   cannot be worked out (the model has errors), it leaves `em-conform.yml` as it is, says so,
+   and still refreshes `em-ci.yml`. Directly after it, **`api-contract-missing`**
    (1.18.1, GH #331) generates `contracts/<model key>.tsp` (the same generator as `em api
    generate`) for each model whose `api-check` job has no contract, as its own commit.
 7. **`constitution`** — scaffolds `constitution.md` (MIL-202, draft, unratified) when it's absent
