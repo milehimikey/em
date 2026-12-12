@@ -13,7 +13,10 @@ import { GENERATOR_NAME, GENERATOR_VERSION } from "./json.js";
 // records whether this run opted back into the older, forward-looking scope via `--include-ready`.
 // 1.2 (MIL-255, additive): added `slice` and `continuationOf` — `em coverage --slice <key>`
 // scopes the report to one slice whatever its status; both are null on an unscoped run.
-export const COVERAGE_SCHEMA_VERSION = "1.2";
+// 1.3 (additive): each `slices[]` entry carries `invariantsFrom` and `invariantsNote` — a doc
+// with a later version open over its shipped one is checked against the shipped version's body,
+// read from git history; the entry names the version and commit, or says why it fell back.
+export const COVERAGE_SCHEMA_VERSION = "1.3";
 
 /** Build the `em coverage <model>.em --tests <dir> --json` document. Pretty-printed (2-space),
  *  no trailing newline — the caller adds it, same convention as buildLedgerJson/buildDiffJson.

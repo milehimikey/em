@@ -22,12 +22,15 @@
 // catalog/sliceDoc.ts). Re-exported below so this module's public surface is unchanged.
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { collectModelInvariants, NormalizedModel } from "../model/model.js";
 import { RefsResult } from "../model/refs.js";
 import { continuationOf } from "../model/continuation.js";
 import { resolveSliceDocJoin } from "../catalog/docJoin.js";
 import { readSliceDoc } from "../catalog/readSliceDoc.js";
+import { locateDoc } from "../catalog/docLocate.js";
+import { parseSliceDoc, shippedRecordOf, SliceDoc } from "../catalog/sliceDoc.js";
+import { GitRunner, realGit } from "./diff-inputs.js";
 import { extractInvariantIds, OWNERSHIP_HEADING_RE, ownershipStructuralLines, STRUCTURAL_LINE_RE } from "../catalog/invTokens.js";
 import { isContinuationLine } from "../catalog/sliceDoc.js";
 import { walkDir } from "../util/walkDir.js";
@@ -54,6 +57,55 @@ const IN_SCOPE_STATUSES_WITH_READY = new Set(["ready-to-implement"]);
 
 function inScopeStatuses(includeReady: boolean): Set<string> {
   return includeReady ? IN_SCOPE_STATUSES_WITH_READY : IN_SCOPE_STATUSES_DEFAULT;
+}
+
+/** What `shippedBodyOf` found: the shipped version's body and the commit it was read at, or the
+ *  reason it could not be found. */
+export type ShippedBody = { ok: true; body: string; version: number; commit: string } | { ok: false; reason: string };
+
+/**
+ * The body a doc had at its shipped version, read from git history. A shipped slice whose next
+ * version is open (`version:` past `shippedVersion:`) carries the NEXT version's invariants in
+ * its body, and no test can cite a rule whose code is not written yet — so the invariants that
+ * must stay cited are the shipped version's, and those exist only in history. The body taken is
+ * the one at the newest commit, reachable from HEAD, whose frontmatter `version:` is the shipped
+ * version: the last state of that version before the next one was opened, amendments included.
+ * `--follow` carries the search across a rename (a doc moved into a storyline folder).
+ *
+ * `shippedRef:` is deliberately not the anchor: it is the ref the version was RATIFIED at, so an
+ * amendment made between sign-off and merge is after it, and docs shipped before em 1.15 have
+ * none. Every failure is a reason, never a throw; the caller falls back to the doc as it stands.
+ */
+export function shippedBodyOf(docAbsPath: string, shippedVersion: number, runGit: GitRunner): ShippedBody {
+  const dir = dirname(docAbsPath);
+  const top = runGit(["-C", dir, "rev-parse", "--show-toplevel"]);
+  if (top.status !== 0) return { ok: false, reason: "not in a git repository" };
+  const repoRoot = top.stdout.trim();
+  const shallow = runGit(["-C", repoRoot, "rev-parse", "--is-shallow-repository"]);
+  const isShallow = shallow.status === 0 && shallow.stdout.trim() === "true";
+  const log = runGit(["-C", dir, "log", "--follow", "--format=%x00%H", "--name-only", "--", basename(docAbsPath)]);
+  if (log.status === 0) {
+    for (const entry of log.stdout.split("\u0000")) {
+      const lines = entry.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+      if (lines.length < 2) continue;
+      const [commit, path] = lines;
+      const show = runGit(["-C", repoRoot, "show", `${commit}:${path}`]);
+      if (show.status !== 0) continue;
+      let past: SliceDoc;
+      try {
+        past = parseSliceDoc(show.stdout);
+      } catch {
+        continue;
+      }
+      if (past.version === shippedVersion) return { ok: true, body: past.body, version: shippedVersion, commit };
+    }
+  }
+  return {
+    ok: false,
+    reason: isShallow
+      ? `shallow clone — history does not reach version ${shippedVersion} (checkout with fetch-depth: 0)`
+      : `no commit of this doc at version ${shippedVersion} is reachable from HEAD`,
+  };
 }
 
 /** A doc's rule-statement label for an id: `**INV-X:**` or `**INV-X**:` — the template's
@@ -217,6 +269,15 @@ export interface SliceCoverage {
    *  `implemented` by default, plus `ready-to-implement` with `--include-ready` (MIL-207). The
    *  only slices `invariants` is populated for. */
   inScope: boolean;
+  /** Which body `invariants` was read from, when it is not the doc as it stands: the shipped
+   *  version and the commit that body was read at. Null when the ids come from the doc on disk —
+   *  every doc whose `version:` is its shipped version, every doc under `--slice`, and a
+   *  `ready-to-implement` doc under `--include-ready`. */
+  invariantsFrom: { version: number; commit: string } | null;
+  /** Why a doc with a later version open over its shipped one was still read as it stands (no
+   *  git, a shallow clone, no commit at the shipped version), or null. The ids then include the
+   *  open version's — the report can only over-ask, never drop an owed invariant. */
+  invariantsNote: string | null;
   invariants: InvariantCoverage[];
 }
 
@@ -335,6 +396,7 @@ export function buildCoverageReport(
   testsDir: string,
   includeReady = false,
   onlyKey?: string,
+  runGit: GitRunner | null = realGit,
 ): CoverageReport {
   const scoped = resolveScopedSlices(model, refs, baseDir, includeReady, onlyKey);
   const allIds = new Set<string>();
@@ -356,6 +418,8 @@ export function buildCoverageReport(
 
   const withIds = scoped.map(({ key, status, docReason, inScope, docPath }) => {
     let ids: string[] = [];
+    let invariantsFrom: SliceCoverage["invariantsFrom"] = null;
+    let invariantsNote: string | null = null;
     if (inScope) {
       ids = [...(modelIdsBySlice.get(key) ?? [])];
       // Re-derive the bound doc's key from docPath rather than assuming it's this slice's own
@@ -364,27 +428,45 @@ export function buildCoverageReport(
       const boundKey = docPath.replace(/^slices\//, "").replace(/\.md$/, "");
       const parsed = readSliceDoc(baseDir, boundKey);
       if (parsed) {
-        for (const id of extractInvariantIds(parsed.body)) {
+        let body = parsed.body;
+        // A later version open over a shipped one: the invariants owed are the shipped
+        // version's (see shippedBodyOf). The doc as it stands is read instead when the open
+        // version is the one being asked about — `--slice` (the pre-merge check of the version
+        // under build) and a `ready-to-implement` doc under `--include-ready`.
+        const shipped = shippedRecordOf(parsed);
+        const askingAboutOpenVersion = onlyKey !== undefined || (includeReady && parsed.status === "ready-to-implement");
+        const shippedVersion = shipped?.version ?? null;
+        if (shippedVersion !== null && parsed.version !== null && parsed.version > shippedVersion && !askingAboutOpenVersion) {
+          const abs = locateDoc(baseDir, `slices/${boundKey}.md`);
+          const found: ShippedBody = runGit === null || !abs ? { ok: false, reason: "git history was not read" } : shippedBodyOf(abs, shippedVersion, runGit);
+          if (found.ok) {
+            body = found.body;
+            invariantsFrom = { version: found.version, commit: found.commit };
+          } else {
+            invariantsNote = `version ${parsed.version} is open over shipped version ${shippedVersion}, whose body could not be read (${found.reason}) — checked against the doc as it stands, version ${parsed.version}'s invariants included`;
+          }
+        }
+        for (const id of extractInvariantIds(body)) {
           if (!modelDeclared.has(id) && !ids.includes(id)) ids.push(id);
         }
       }
     }
     for (const id of ids) allIds.add(id);
-    return { key, status, docReason, inScope, ids };
+    return { key, status, docReason, inScope, ids, invariantsFrom, invariantsNote };
   });
 
   const citations = scanTestCitations(testsDir, [...allIds]);
 
   let totalInvariants = 0;
   let uncoveredCount = 0;
-  const slices: SliceCoverage[] = withIds.map(({ key, status, docReason, inScope, ids }) => {
+  const slices: SliceCoverage[] = withIds.map(({ key, status, docReason, inScope, ids, invariantsFrom, invariantsNote }) => {
     const invariants: InvariantCoverage[] = ids.map((id) => {
       const cs = citations.get(id) ?? [];
       totalInvariants++;
       if (cs.length === 0) uncoveredCount++;
       return { id, cited: cs.length > 0, citations: cs };
     });
-    return { key, status, docReason, inScope, invariants };
+    return { key, status, docReason, inScope, invariantsFrom, invariantsNote, invariants };
   });
 
   return { slices, totalInvariants, uncoveredCount };

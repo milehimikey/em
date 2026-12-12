@@ -3430,7 +3430,10 @@ program
       }
       for (const slice of report.slices) {
         if (!slice.inScope) continue;
-        console.log(`slice "${slice.key}" (${slice.status}):`);
+        // A later version open over the shipped one: say which version's invariants were checked.
+        const from = slice.invariantsFrom ? `; invariants of shipped v${slice.invariantsFrom.version}, read at ${slice.invariantsFrom.commit.slice(0, 7)}` : "";
+        console.log(`slice "${slice.key}" (${slice.status}${from}):`);
+        if (slice.invariantsNote !== null) console.error(`warn: em coverage: slice "${slice.key}": ${slice.invariantsNote}`);
         if (slice.invariants.length === 0) {
           // MIL-255: said as "checked" so an in-scope doc defining zero invariants (a legitimate
           // pass) is distinguishable from the "not in scope — nothing checked" case above.

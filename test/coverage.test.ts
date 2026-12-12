@@ -389,3 +389,140 @@ describe("coverage scope reads the shipped record (MIL-283)", () => {
     }
   });
 });
+
+// A later version open over a shipped one: the invariants owed are the shipped version's.
+describe("coverage reads a shipped doc's invariants at its shipped version", () => {
+  const model = 'slice "Revised" {\n  command A note "slices/revised.md"\n  event A Done\n}\n';
+  const doc = (status: string, version: number, ids: string[], extra = "") =>
+    `---\nschemaVersion: 1\npattern: state-change\nswimlane: order\nstatus: ${status}\nversion: ${version}\n${extra}---\n# Slice: Revised\n\n## Invariants / Business Rules\n${ids.map((id) => `- **${id}:** a rule.`).join("\n")}\n`;
+  const shipped = "implementedIn: https://x/1\nshippedVersion: 1\n";
+
+  async function repo(shallowClone = false) {
+    const { mkdtempSync, mkdirSync, writeFileSync, renameSync, readFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { spawnSync } = await import("node:child_process");
+    const { compile } = await import("../src/pipeline.js");
+    const root = mkdtempSync(join(tmpdir(), "em-coverage-history-"));
+    const dir = join(root, "work");
+    mkdirSync(join(dir, "slices"), { recursive: true });
+    mkdirSync(join(dir, "tests"));
+    const git = (cwd: string, ...args: string[]) => {
+      const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+      if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    const write = (rel: string, text: string) => writeFileSync(join(dir, rel), text);
+    const commit = (message: string) => {
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", message);
+      return git(dir, "rev-parse", "HEAD");
+    };
+    git(dir, "init", "-q");
+    write("m.em", model);
+    write("tests/a.test.ts", "// INV-R-1\n");
+    write("slices/revised.md", doc("ready-to-implement", 1, ["INV-R-1"]));
+    commit("v1 ratified");
+    write("slices/revised.md", doc("implemented", 1, ["INV-R-1"], shipped));
+    const v1 = commit("v1 shipped");
+    write("slices/revised.md", doc("draft", 2, ["INV-R-1", "INV-R-2"], shipped));
+    commit("v2 opened");
+    let work = dir;
+    if (shallowClone) {
+      work = join(root, "shallow");
+      git(root, "clone", "-q", "--depth", "1", `file://${dir}`, work);
+    }
+    const compiled = compile(readFileSync(join(work, "m.em"), "utf8"));
+    return { root, dir: work, v1, write, commit, git, renameSync, mkdirSync, join, ...compiled };
+  }
+  const idsOf = (r: { slices: { key: string; invariants: { id: string }[] }[] }) => r.slices.find((s) => s.key === "revised")!.invariants.map((i) => i.id);
+
+  it("an open draft's new invariants are not owed: the shipped body is read from history", async () => {
+    const { rmSync } = await import("node:fs");
+    const t = await repo();
+    try {
+      const r = buildCoverageReport(t.model, t.refs, t.dir, t.join(t.dir, "tests"));
+      const s = r.slices.find((x) => x.key === "revised")!;
+      expect(idsOf(r)).toEqual(["INV-R-1"]);
+      expect(s.invariantsFrom).toEqual({ version: 1, commit: t.v1 });
+      expect(s.invariantsNote).toBeNull();
+      expect(r.uncoveredCount).toBe(0);
+    } finally {
+      rmSync(t.root, { recursive: true, force: true });
+    }
+  });
+
+  it("a shipped invariant the draft drops is still owed", async () => {
+    const { rmSync } = await import("node:fs");
+    const t = await repo();
+    try {
+      t.write("slices/revised.md", doc("draft", 2, ["INV-R-2"], shipped));
+      t.write("tests/a.test.ts", "// nothing cited\n");
+      t.commit("v2 drops the first rule");
+      const r = buildCoverageReport(t.model, t.refs, t.dir, t.join(t.dir, "tests"));
+      expect(idsOf(r)).toEqual(["INV-R-1"]);
+      expect(r.uncoveredCount).toBe(1);
+    } finally {
+      rmSync(t.root, { recursive: true, force: true });
+    }
+  });
+
+  it("--slice and a ready-to-implement doc under --include-ready read the doc as it stands", async () => {
+    const { rmSync } = await import("node:fs");
+    const t = await repo();
+    try {
+      const scoped = buildCoverageReport(t.model, t.refs, t.dir, t.join(t.dir, "tests"), false, "revised");
+      expect(idsOf(scoped)).toEqual(["INV-R-1", "INV-R-2"]);
+      expect(scoped.slices[0].invariantsFrom).toBeNull();
+      t.write("slices/revised.md", doc("ready-to-implement", 2, ["INV-R-1", "INV-R-2"], shipped));
+      t.commit("v2 ratified");
+      expect(idsOf(buildCoverageReport(t.model, t.refs, t.dir, t.join(t.dir, "tests"), true))).toEqual(["INV-R-1", "INV-R-2"]);
+      // Ratified but not built: without --include-ready the shipped version is still what is owed.
+      expect(idsOf(buildCoverageReport(t.model, t.refs, t.dir, t.join(t.dir, "tests")))).toEqual(["INV-R-1"]);
+    } finally {
+      rmSync(t.root, { recursive: true, force: true });
+    }
+  });
+
+  it("follows the doc across a move", async () => {
+    const { rmSync } = await import("node:fs");
+    const t = await repo();
+    try {
+      t.mkdirSync(t.join(t.dir, "docs"));
+      t.git(t.dir, "mv", "slices", "docs/slices");
+      t.git(t.dir, "mv", "m.em", "docs/m.em");
+      t.commit("docs moved");
+      const r = buildCoverageReport(t.model, t.refs, t.join(t.dir, "docs"), t.join(t.dir, "tests"));
+      expect(idsOf(r)).toEqual(["INV-R-1"]);
+      expect(r.slices[0].invariantsFrom).toEqual({ version: 1, commit: t.v1 });
+    } finally {
+      rmSync(t.root, { recursive: true, force: true });
+    }
+  });
+
+  it("a shallow clone falls back to the doc as it stands and says so", async () => {
+    const { rmSync } = await import("node:fs");
+    const t = await repo(true);
+    try {
+      const r = buildCoverageReport(t.model, t.refs, t.dir, t.join(t.dir, "tests"));
+      const s = r.slices.find((x) => x.key === "revised")!;
+      expect(idsOf(r)).toEqual(["INV-R-1", "INV-R-2"]);
+      expect(s.invariantsFrom).toBeNull();
+      expect(s.invariantsNote).toContain("fetch-depth: 0");
+    } finally {
+      rmSync(t.root, { recursive: true, force: true });
+    }
+  });
+
+  it("with no git the doc is read as it stands, with a note", async () => {
+    const { rmSync } = await import("node:fs");
+    const t = await repo();
+    try {
+      const r = buildCoverageReport(t.model, t.refs, t.dir, t.join(t.dir, "tests"), false, undefined, null);
+      expect(idsOf(r)).toEqual(["INV-R-1", "INV-R-2"]);
+      expect(r.slices[0].invariantsNote).toContain("version 2 is open over shipped version 1");
+    } finally {
+      rmSync(t.root, { recursive: true, force: true });
+    }
+  });
+});
