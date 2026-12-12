@@ -201,7 +201,9 @@ names it; read the slice entry's `inScope` as well as `ok` — `ok: true` with `
 into an error), each `INV-*` invariant ID the doc's own `## Invariants` / `## Delta`
 sections *define* (see **Token format** under
 [`em coverage`](cli.md#em-coverage-file---tests-dir) for exactly what counts as a definition),
-whether a test under `testsDir` cites it, and every citing `file:line`. Refuses (a
+whether a test under `testsDir` cites it, and every citing `file:line`. A doc with a later
+version open over its shipped one is checked against the shipped version's body, read from git
+history; its entry's `invariantsFrom` names the version and commit. Refuses (a
 tool error) when the model has errors, or when `testsDir` doesn't exist AND at least one doc is
 in scope — matching the CLI's own behavior: a fresh scaffold, or a slice ratified but not yet
 implemented — whether through a doc-only ratification PR or ratified inline on the same branch

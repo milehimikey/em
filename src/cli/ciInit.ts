@@ -269,6 +269,10 @@ export function ciManagedBody(model: string, testsDir: string, emVersion: string
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A slice with a later version open over its shipped one is checked against the
+          # shipped version's body, which em reads from history.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -549,6 +553,10 @@ function modelJobs(m: CiModel, id: string, testsDir: string, em: string): string
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A slice with a later version open over its shipped one is checked against the
+          # shipped version's body, which em reads from history.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 20

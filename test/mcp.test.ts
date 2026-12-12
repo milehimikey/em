@@ -646,7 +646,7 @@ describe("coverage tool", () => {
   // default — `includeReady: true` restores the pre-MIL-207 scope this test originally checked.
   it("happy path (includeReady: true): returns the same document `em coverage --json --include-ready` prints", async () => {
     const { doc } = await callJson(client, "coverage", { file: join(dir, "ready.em"), testsDir: join(dir, "tests"), includeReady: true });
-    expect(doc.coverageSchemaVersion).toBe("1.2");
+    expect(doc.coverageSchemaVersion).toBe("1.3");
     expect(doc.includeReady).toBe(true);
     expect(doc.ok).toBe(false); // INV-2 is uncovered
     expect(doc.summary).toEqual({ totalInvariants: 2, cited: 1, uncovered: 1 });
@@ -704,7 +704,7 @@ describe("coverage tool, slice input (MIL-255)", () => {
       slice: "ready-slice",
     });
     expect(result.isError).toBeFalsy();
-    expect(doc.coverageSchemaVersion).toBe("1.2");
+    expect(doc.coverageSchemaVersion).toBe("1.3");
     expect(doc.slice).toBe("ready-slice");
     expect(doc.continuationOf).toBeNull();
     expect(doc.includeReady).toBe(false);

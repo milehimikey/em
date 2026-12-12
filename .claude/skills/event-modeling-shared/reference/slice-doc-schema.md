@@ -673,6 +673,10 @@ outside-upstream hold, `em upgrade`'s pre-release signal, `em slice ratify`'s up
 `driftSignal`. `byStatus.implemented`, the render/legend colouring and `--slice-ready` still read the
 working `status` — that is what they are about.
 
+`em coverage` also reads **which invariants** from the shipped record: while a later version is
+open, the IDs owed are those of the shipped version's body, taken from git history
+([cli.md](https://github.com/milehimikey/em/blob/main/docs/cli.md#em-coverage-file---tests-dir)).
+
 **A ratified version that never shipped** (`status: ready-to-implement` with `ratifiedBy:` set — a
 gap answered mid-build) is revised the same way: `draft`, `version + 1`, sign-off cleared; the
 ratification of v<N> is withdrawn and nothing shipped, so no shipped record is written. Because that

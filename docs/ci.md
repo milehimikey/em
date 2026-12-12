@@ -543,9 +543,17 @@ exist yet (Week 0, before any slice has shipped) is tolerated rather than a hard
 `--include-ready` for the older, forward-looking report (also counts `ready-to-implement` docs).
 
 ```yaml
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Check invariant test coverage
         run: npx @milehimikey/em coverage model.em --tests test/ --strict
 ```
+
+The job checks out full history (`fetch-depth: 0`): a slice with a later version open over its
+shipped one is checked against the shipped version's body, which `em coverage` reads from git. On
+a shallow checkout it falls back to the doc as it stands, warns, and asks for the open version's
+invariants too.
 
 The generated job runs the default form, which covers only slices already flipped to
 `implemented` — it does **not** cover a slice's own PR, since that slice is still

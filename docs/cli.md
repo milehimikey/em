@@ -2314,6 +2314,24 @@ implementing code existed. `--include-ready` opts back into the older, forward-l
 (`ready-to-implement` and `implemented`) for a team that wants early visibility into which
 invariants will need a citation once implementation starts.
 
+**A later version open over a shipped one is checked at the shipped version.** A shipped slice
+stays in scope when its next version is opened (`version: 2` over `shippedVersion: 1`, MIL-283),
+but the doc's body is then version 2's, and no test can cite a rule whose code is not written yet.
+So for such a doc the invariant IDs are read from the **shipped version's body**: the doc as it was
+at the newest commit, reachable from `HEAD`, whose frontmatter `version:` is the shipped version
+(found with `git log --follow`, so a doc that moved into a storyline folder is still found). The
+text report says so on the slice's line (`invariants of shipped v1, read at a67bc64`). An
+invariant the open version adds is not owed until that version ships; one it drops is still owed
+until then.
+
+- `--slice <key>` reads the doc **as it stands**: it is the pre-merge check of the version under
+  build. So does `--include-ready` for a doc whose status is `ready-to-implement`.
+- When the shipped body cannot be read (no git repository, a shallow clone, no commit at the
+  shipped version) the doc is read as it stands, the open version's invariants included, and a
+  `warn:` line on stderr gives the reason. The check can then ask for too much but never too
+  little. In CI, check out with `fetch-depth: 0`; `em ci init` generates the coverage job that way.
+- Invariants declared in the model (`invariant` lines) are read from the model as it stands.
+
 Doc resolution is the same note-binding join every other doc-aware command uses
 (`resolveSliceDocJoin`, [docJoin.ts](../src/catalog/docJoin.ts)) — the same join `em export`'s
 doc field and `--slice-ready` use. A slice with no doc bound, a binding pointing at a missing
@@ -2419,7 +2437,7 @@ $ echo $?
 1
 ```
 
-**`--json` shape** (`coverageSchemaVersion: "1.2"`, versioned independently of the npm package
+**`--json` shape** (`coverageSchemaVersion: "1.3"`, versioned independently of the npm package
 and every other command's own schema):
 
 - `generator` — `{ name, version }` of the tool that produced the document.
@@ -2435,7 +2453,7 @@ and every other command's own schema):
 - `ok` — `true` when every in-scope invariant ID has at least one citation (advisory verdict;
   independent of whether `--strict` was passed).
 - `summary` — `{ totalInvariants, cited, uncovered }`, across every in-scope slice.
-- `slices` — `{ key, status, docReason, inScope, invariants }[]`, one entry per slice in the
+- `slices` — `{ key, status, docReason, inScope, invariantsFrom, invariantsNote, invariants }[]`, one entry per slice in the
   model EXCEPT a continuation slice (MIL-208 — an `again` view instance with no doc of its own):
   it has nothing of its own to cite (its invariants, if any, live in the originating slice's own
   doc, already listed under that key), so it's omitted entirely rather than duplicating the
@@ -2449,6 +2467,10 @@ and every other command's own schema):
     "bound but broken" without re-deriving the join.
   - `inScope` — `true` only when the doc was found, usable, and `status` is `implemented` (or,
     with `includeReady`, also `ready-to-implement`).
+  - `invariantsFrom` — (1.3, additive) `{ version, commit }` when the IDs were read from the
+    shipped version's body in git history, `null` when they were read from the doc as it stands.
+  - `invariantsNote` — (1.3, additive) why a doc with a later version open over its shipped one
+    was read as it stands all the same, or `null`.
   - `invariants` — `{ id, cited, citations }[]`, empty for an out-of-scope slice. `citations` is
     `{ file, line }[]`, relative to `testsDir`.
 

@@ -1441,7 +1441,7 @@ describe("em coverage --slice (CLI, real fs, MIL-255)", () => {
     const r = em(["coverage", "model.em", "--tests", "tests", "--slice", "place", "--json"], dir);
     expect(r.status).toBe(0);
     const doc = JSON.parse(r.stdout);
-    expect(doc.coverageSchemaVersion).toBe("1.2");
+    expect(doc.coverageSchemaVersion).toBe("1.3");
     expect(doc.slice).toBe("place");
     expect(doc.continuationOf).toBeNull();
     expect(doc.slices.map((s: { key: string }) => s.key)).toEqual(["place"]);
@@ -1528,7 +1528,7 @@ describe("em coverage (CLI, real fs, MIL-130)", () => {
     const r = em(["coverage", "model.em", "--tests", "tests", "--json"], dir);
     expect(r.status).toBe(0);
     const doc = JSON.parse(r.stdout);
-    expect(doc.coverageSchemaVersion).toBe("1.2");
+    expect(doc.coverageSchemaVersion).toBe("1.3");
     expect(doc.file).toBe("model.em");
     expect(doc.testsDir).toBe("tests");
     expect(doc.includeReady).toBe(false);
@@ -6093,7 +6093,18 @@ describe("model-declared invariants (MIL-265)", () => {
   it("1.13-style doc-only invariants: em coverage output is byte-identical to the 1.13 baseline", () => {
     const json = em(["coverage", "model.em", "--tests", "tests", "--json"], docOnly);
     expect(json.status).toBe(0);
-    expect(normalizeVersion(json.stdout)).toBe(normalizeVersion(baseline("coverage.json")));
+    // Additive only: coverage schema 1.2 -> 1.3 and two keys on each slice entry (GH #640).
+    const now = JSON.parse(normalizeVersion(json.stdout));
+    const then = JSON.parse(normalizeVersion(baseline("coverage.json")));
+    expect(then.coverageSchemaVersion).toBe("1.2");
+    expect(now.coverageSchemaVersion).toBe("1.3");
+    for (const sl of now.slices) {
+      expect([sl.invariantsFrom, sl.invariantsNote]).toEqual([null, null]);
+      delete sl.invariantsFrom;
+      delete sl.invariantsNote;
+    }
+    now.coverageSchemaVersion = then.coverageSchemaVersion;
+    expect(now).toEqual(then);
     const text = em(["coverage", "model.em", "--tests", "tests"], docOnly);
     expect(text.stdout).toBe(baseline("coverage.txt"));
   });

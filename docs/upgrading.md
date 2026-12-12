@@ -674,6 +674,14 @@ The 1.19.1 step: `ci-block` (regenerates the `glossary` job with `--waive-file`)
 
 Update the `@milehimikey/em` dependency (and the plugin pin to `em-1-20-0` / `v1.20.0` on plugin repos, and the mise pin), all together. `em upgrade <model>.em` has no 1.20.0 step and only bumps the `Em version:` line. Re-run `em validate`: `doc-names-unfed-event` warnings backed by a `loops-to` disappear, and the new advisory `view-lookup-source` may surface lookup-shaped view sources — apply the generation rule or waive per [validation.md](validation.md#shape). Everything else is opt-in: the path source form, `--doc-json`, `conform --preview`, inline ratification, `refs --check-order` and the viewer's storyline filter.
 
+## 1.25.1
+
+### GH #640: `em coverage` checks a shipped slice at its shipped version
+
+Behaviour change in `em coverage`, and coverage schema 1.2 → **1.3**, additive ([cli.md](cli.md#em-coverage-file---tests-dir)). A shipped slice whose next version is open (`version: 2` over `shippedVersion: 1`) was checked against the doc as it stands, so every invariant the open version adds was reported uncovered before its code existed. It is now checked against the shipped version's body, read from git history. `--slice <key>` still reads the doc as it stands. Each `slices[]` entry gains `invariantsFrom` and `invariantsNote`.
+
+`em upgrade` handles it: the `ci-block` step regenerates the coverage job with `fetch-depth: 0`. **If your coverage job is hand-written,** add `fetch-depth: 0` to its checkout; on a shallow checkout the check warns and falls back to the old reading. **Readers of the coverage document** that check `coverageSchemaVersion` for an exact match need `1.3`.
+
 ## 1.25.0
 
 Slate: GH #617. Every schema change below is additive. Each entry says what changed for a model
