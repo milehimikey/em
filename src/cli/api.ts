@@ -15,7 +15,7 @@ import { hasErrors, Diagnostic } from "../model/validate.js";
 import { compile, compileModelFile, compileModelText } from "../pipeline.js";
 import { ModelLoadError } from "../model/loadModel.js";
 import { ParseError } from "../parser/parser.js";
-import { buildApiContract, publicSurfaceOf, reachableEnumRefs, reachableScalarRefs, reachableTypeRefs } from "../emit/api.js";
+import { buildApiContract, contractNamespace, publicSurfaceOf, reachableEnumRefs, reachableScalarRefs, reachableTypeRefs } from "../emit/api.js";
 import { buildExportDoc, ElementExport, EnumExport, FieldExport, TypeExport } from "../emit/json.js";
 import { RefsResult } from "../model/refs.js";
 import { resolveResources, resourceInterfaceName } from "../model/resources.js";
@@ -68,7 +68,8 @@ export type ApiChangeKind = "additive" | "breaking";
 export interface ApiCheckChange {
   kind: ApiChangeKind;
   /** `<kind>.<slug>` of the element (or `type.<slug>` for a declared type) — contract-level
-   *  identity, no slice key (moving an element between slices does not change the contract). */
+   *  identity, no slice key (moving an element between slices does not change the contract).
+   *  The one entry about the contract as a whole is `namespace` (GH #638). */
   element: string;
   /** The field the change concerns, or null for an element-level change. */
   field: string | null;
@@ -101,6 +102,9 @@ interface Surface {
   /** Normalized `kind:name` of every element present in the model, public or not — tells
    *  "`public` dropped" apart from "removed". */
   allElements: Set<string>;
+  /** GH #638: the TypeSpec namespace of the generated contract (`contractNamespace`). Absent
+   *  when the caller gave `surfaceOf` none; `diffSurfaces` then reports no namespace change. */
+  namespace?: string;
 }
 
 const keyOf = (kind: string, name: string) => `${kind}:${normalizeName(name)}`;
@@ -118,6 +122,7 @@ export function surfaceOf(
   types: TypeExport[],
   enums: EnumExport[] = [],
   interfaces?: Map<string, string>,
+  namespace?: string,
 ): Surface {
   const s = publicSurfaceOf(slices);
   const entries: SurfaceEntry[] = [];
@@ -170,7 +175,7 @@ export function surfaceOf(
   for (const slice of slices) for (const el of slice.elements) allElements.add(keyOf(el.kind, el.name));
   for (const t of types) allElements.add(keyOf("type", t.name));
   for (const e of enums) allElements.add(keyOf("enum", e.name));
-  return { entries, allElements };
+  return { entries, allElements, ...(namespace !== undefined ? { namespace } : {}) };
 }
 
 /** GH #612: export ref -> the interface holding the op of each command and view of a compiled
@@ -366,6 +371,15 @@ export function diffSurfaces(base: Surface | null, head: Surface): ApiCheckChang
     for (const h of head.entries) out.push({ kind: "additive", element: elementId(h), field: null, what: "added" });
     return out;
   }
+  // GH #638: a binding file writes the namespace in front of everything it names
+  // (`@@route(Shop.Commands.submitOrder, …)`), so a changed namespace breaks every one of them.
+  // Nothing could be named at a base with an empty public surface, so that is no change.
+  if (
+    base.namespace !== undefined && head.namespace !== undefined &&
+    base.namespace !== head.namespace && base.entries.length > 0
+  ) {
+    out.push({ kind: "breaking", element: "namespace", field: null, what: `changed from ${base.namespace} to ${head.namespace}` });
+  }
   const baseByKey = new Map(base.entries.map((e) => [e.key, e]));
   const matchedBase = new Set<string>();
   for (const h of head.entries) {
@@ -473,6 +487,7 @@ export function runApiCheck(file: string, base: string | undefined, runGit: GitR
       headDoc.model.types,
       headDoc.model.enums,
       operationInterfaces(head.model, head.refs),
+      contractNamespace(head.model),
     );
     const atBase = resolveRevision(file, base, runGit);
     let baseSurface: Surface | null = null;
@@ -497,6 +512,7 @@ export function runApiCheck(file: string, base: string | undefined, runGit: GitR
         baseDoc.model.types,
         baseDoc.model.enums,
         operationInterfaces(baseCompiled.model, baseCompiled.refs),
+        contractNamespace(baseCompiled.model),
       );
     } else if (!/is not tracked by git/.test(atBase.message)) {
       return { ok: false, message: atBase.message.replace(/^em diff:/, "em api check:"), diagnostics: head.diagnostics };

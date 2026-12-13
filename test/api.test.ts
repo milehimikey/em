@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compile } from "../src/pipeline.js";
-import { buildApiContract, CONSUMER_TOLERANCE_SENTENCE } from "../src/emit/api.js";
+import { buildApiContract, contractNamespace, CONSUMER_TOLERANCE_SENTENCE } from "../src/emit/api.js";
 import { buildExportDoc } from "../src/emit/json.js";
 import { contractStatus } from "../src/catalog/apiFirst.js";
 import { contractPathFor, diffSurfaces, generateContract, operationInterfaces, surfaceOf, sourceLabelFor } from "../src/cli/api.js";
@@ -1056,6 +1056,53 @@ slice "Ledger" {
   });
 });
 
+// GH #638: the namespace is written in front of every name a binding file uses, so
+// `em api check --base` reports a change of it once, for the contract as a whole.
+describe("diffSurfaces: a changed namespace (GH #638)", () => {
+  const body = `slice "Submit" {\n  command Submit Order public\n  event Order Submitted @Orders\n}\n`;
+  const surfaceWithNamespace = (src: string) => {
+    const c = compile(src);
+    const doc = buildExportDoc(c.model, c.refs, c.diagnostics, src, "m.em").doc;
+    return surfaceOf(doc.model.slices, doc.model.types, doc.model.enums, operationInterfaces(c.model, c.refs), contractNamespace(c.model));
+  };
+  const renamed = (before: string, after: string) => diffSurfaces(surfaceWithNamespace(before), surfaceWithNamespace(after));
+  const change = (from: string, to: string) => ({ kind: "breaking", element: "namespace", field: null, what: `changed from ${from} to ${to}` });
+
+  it("adding, changing or removing the clause is breaking, naming the old and the new namespace", () => {
+    expect(renamed(`model "Shop"\n${body}`, `model "Shop" namespace "OperationsApi"\n${body}`)).toEqual([change("Shop", "OperationsApi")]);
+    expect(renamed(`model "Shop" namespace "OperationsApi"\n${body}`, `model "Shop" namespace "Acme.Operations"\n${body}`)).toEqual([change("OperationsApi", "Acme.Operations")]);
+    expect(renamed(`model "Shop" namespace "OperationsApi"\n${body}`, `model "Shop"\n${body}`)).toEqual([change("OperationsApi", "Shop")]);
+  });
+
+  it("a renamed model with no clause changes the derived namespace = breaking", () => {
+    expect(renamed(`model "Shop"\n${body}`, `model "Web Store"\n${body}`)).toEqual([change("Shop", "WebStore")]);
+  });
+
+  it("a clause that spells the derived namespace, or a model rename under a kept clause, changes nothing", () => {
+    expect(renamed(`model "Shop"\n${body}`, `model "Shop" namespace "Shop"\n${body}`)).toEqual([]);
+    expect(renamed(`model "Shop" namespace "Api"\n${body}`, `model "Web Store" namespace "Api"\n${body}`)).toEqual([]);
+  });
+
+  it("the namespace entry comes first, ahead of the element changes", () => {
+    const after = `model "Shop" namespace "Api"\nslice "Submit" {\n  command Submit Order public { note?: string }\n  event Order Submitted @Orders\n}\n`;
+    expect(renamed(`model "Shop"\n${body}`, after)).toEqual([
+      change("Shop", "Api"),
+      { kind: "additive", element: "command.submit-order", field: "note", what: "added (optional)" },
+    ]);
+  });
+
+  it("a base with no public element had nothing a binding could name = no namespace change", () => {
+    const priv = `slice "Submit" {\n  command Submit Order\n  event Order Submitted @Orders\n}\n`;
+    expect(renamed(`model "Shop"\n${priv}`, `model "Shop" namespace "Api"\n${body}`)).toEqual([
+      { kind: "additive", element: "command.submit-order", field: null, what: "marked public" },
+    ]);
+  });
+
+  it("a surface built without a namespace (every caller before GH #638) reports no change", () => {
+    expect(changes(`model "Shop"\n${body}`, `model "Shop" namespace "Api"\n${body}`)).toEqual([]);
+  });
+});
+
 describe("diffSurfaces: identity scalars (GH #477)", () => {
   it("a bare table type naming an identity scalar instead (uuid -> OrderId) is a breaking type change", () => {
     const withScalar = `scalar OrderId: uuid\n${ev("a: OrderId")}`;
@@ -1295,6 +1342,37 @@ describe("em api generate / check (CLI): header namespace (GH #611)", () => {
         expect(r.stderr, args.join(" ")).toContain('line 1: `namespace "operations-api"` is not a TypeSpec namespace name');
       }
       expect(existsSync(join(dir, "contracts"))).toBe(false);
+    } finally {
+      rmTemp(dir);
+    }
+  });
+});
+
+describe("em api check --base (CLI): a changed namespace (GH #638)", () => {
+  const body = `slice "Submit Order" {\n  ui Cart @Shopper\n  command Submit Order public { orderId: uuid }\n  event Order Submitted @Orders public { orderId: uuid }\n}\n`;
+
+  it("reports the namespace change as breaking, in text and in --json", () => {
+    const dir = mkdtempSync(join(tmpdir(), "em-api-namespace-"));
+    try {
+      gitInitQuiet(dir);
+      writeFileSync(join(dir, "shop.em"), `model "Shop"\n${body}`);
+      expect(em(["api", "generate", "shop.em"], dir).status).toBe(0);
+      git(dir, "add", ".");
+      git(dir, "commit", "-q", "-m", "base");
+
+      writeFileSync(join(dir, "shop.em"), `model "Shop" namespace "OperationsApi"\n${body}`);
+      expect(em(["api", "generate", "shop.em"], dir).status).toBe(0);
+      const check = em(["api", "check", "shop.em", "--base", "HEAD"], dir);
+      expect(check.status).toBe(0);
+      expect(check.stdout.split("\n")).toEqual([
+        `contract ${join("contracts", "shop.tsp")} is current`,
+        "breaking: namespace changed from Shop to OperationsApi",
+        "",
+      ]);
+      const json = JSON.parse(em(["api", "check", "shop.em", "--base", "HEAD", "--json"], dir).stdout);
+      expect(json.changes).toEqual([
+        { kind: "breaking", element: "namespace", field: null, what: "changed from Shop to OperationsApi" },
+      ]);
     } finally {
       rmTemp(dir);
     }
