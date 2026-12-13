@@ -1510,9 +1510,9 @@ examples.
    validation error (e.g. a pre-1.14 free-text public type) does not block the diff.
 
 Elements are identified by kind and name (`event.order-submitted`, `type.line-item`), not by
-slice, so moving an element between slices is not a contract change. The `--base` annotation
-covers elements, fields and types only: a changed `namespace` clause is not listed there, though
-step 1 reports the contract stale and every importer must change the name it uses.
+slice, so moving an element between slices is not a contract change. The one entry about the
+contract as a whole is `namespace` (GH #638): `breaking: namespace changed from Shop to
+OperationsApi`.
 
 | Change | Annotation |
 |---|---|
@@ -1535,6 +1535,7 @@ step 1 reports the contract stale and every importer must change the name it use
 | invariant added, or its rule text changed — on a public command or event (MIL-265) | breaking (the contract got tighter) |
 | invariant removed — on a public command or event (MIL-265) | additive (looser) |
 | a command's or view's op moved to another interface (GH #612): `api per-resource` added or removed, a view's resource changed, or a command's context changed | breaking (a binding file that names the op, e.g. `Shop.Commands.submitOrder`, no longer compiles) |
+| the contract's namespace changed (GH #638): a [`namespace` clause](dsl.md#model-namespace) added, changed or removed so that the namespace differs, or a model with no clause renamed. One entry, element `namespace`, listed first. Not reported when the base had no public element | breaking (every binding file and importer writes the namespace, e.g. `Shop.Commands.submitOrder`, `using Shop;`) |
 
 A declared type reached from both a command and an event/view takes the stricter rule. An enum
 reached by both an input and an output is judged by EITHER rule independently per member change

@@ -682,6 +682,12 @@ Behaviour change in `em coverage`, and coverage schema 1.2 → **1.3**, additive
 
 `em upgrade` handles it: the `ci-block` step regenerates the coverage job with `fetch-depth: 0`. **If your coverage job is hand-written,** add `fetch-depth: 0` to its checkout; on a shallow checkout the check warns and falls back to the old reading. **Readers of the coverage document** that check `coverageSchemaVersion` for an exact match need `1.3`.
 
+### GH #638: `em api check --base` reports a changed namespace as breaking
+
+Behaviour change in `em api check --base` ([cli.md](cli.md#em-api-check)). A pull request that changes the contract's TypeSpec namespace now gets one more line, `breaking: namespace changed from <old> to <new>`, and one more entry in `--json` `changes`, with `element` `"namespace"`. That covers a `namespace` clause added, changed or removed, and a model with no clause renamed. `apiCheckSchemaVersion` stays `1.0`: the entry has the shape of every other.
+
+No action needed, and `em upgrade` has no step. The annotation never changes the exit code. **Readers of `changes`** that split `element` into `<kind>.<slug>` must accept `namespace`, which has no slug.
+
 ## 1.25.0
 
 Slate: GH #617. Every schema change below is additive. Each entry says what changed for a model

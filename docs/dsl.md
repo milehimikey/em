@@ -1347,6 +1347,8 @@ model's name, its key and the contract file name (`contracts/<model key>.tsp`) s
   the clause makes the committed contract stale until `em api generate` is run again.
 - Changing the namespace changes the name every importer of the contract uses
   (`using Operations;` becomes `using OperationsApi;`), so tell the teams that import it.
+  `em api check --base` reports the change as `breaking` (GH #638). Renaming a model that has no
+  clause changes the namespace the same way; add the clause with the old name to keep it.
 
 `em export` carries it as `model.namespace` (`null` when the header has no clause).
 

@@ -466,7 +466,7 @@ export function buildApiContract(
   // GH #611: the header's `namespace "Name"` clause wins, used as written (the parser already
   // checked it is a legal TypeSpec namespace name). With no clause the namespace is the
   // PascalCase model name, byte-identical to every contract generated before 1.25.0.
-  const namespaceName = doc.model.namespace ?? pascalCase(doc.model.name ?? "Model");
+  const namespaceName = contractNamespace(doc.model);
   const header = [
     API_HEADER_LINE,
     `// Source: ${sourceLabel}`,
@@ -475,4 +475,11 @@ export function buildApiContract(
   const body = sections.length > 0 ? indent(sections.join("\n\n").split("\n"), 1) : [];
   const ns = body.length > 0 ? [`namespace ${namespaceName} {`, ...body, "}"] : [`namespace ${namespaceName} {}`];
   return { text: [...header, "", ...ns].join("\n"), diagnostics: allDiagnostics };
+}
+
+/** The TypeSpec namespace of a model's generated contract (GH #611): the header's
+ *  `namespace "Name"` clause as written, else the PascalCase model name. `em api check --base`
+ *  compares it across two revisions (GH #638). */
+export function contractNamespace(model: { name?: string | null; namespace?: string | null }): string {
+  return model.namespace ?? pascalCase(model.name ?? "Model");
 }
